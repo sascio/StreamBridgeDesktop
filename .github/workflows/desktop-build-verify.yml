@@ -173,6 +173,14 @@ jobs:
           sleep 20
           windows="$(xdotool search --name "." getwindowname %@ 2>/dev/null || true)"
           printf '%s\n' "$windows" > smoke/windows.txt
+          # Geometry tells a 1x1/unmapped window apart from a full-size blank one.
+          win_id="$(xdotool search --name "StreamBridge" | head -1 || true)"
+          if [[ -n "$win_id" ]]; then
+            xdotool getwindowgeometry "$win_id" > smoke/window-geometry.txt 2>&1 || true
+            xwininfo -id "$win_id" > smoke/window-xwininfo.txt 2>&1 || true
+            cat smoke/window-geometry.txt
+            import -window "$win_id" smoke/window-crop.png 2>/dev/null || true
+          fi
           import -window root smoke/window.png || true
           alive=no; kill -0 "$app_pid" 2>/dev/null && alive=yes
           title_ok=no; grep -q "StreamBridge" smoke/windows.txt && title_ok=yes
@@ -187,6 +195,15 @@ jobs:
             if (( ${stddev:-0} > 6 )); then render="yes"; else render="no"; fi
           fi
           echo "shell render: $render"
+
+          # Report how much of the window is actually non-background.
+          window_report="n/a"
+          if [[ -f smoke/window-crop.png ]]; then
+            read -r wmean wstd <<<"$(identify -format "%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]" smoke/window-crop.png)"
+            window_report="mean=$wmean stddev=$wstd size=$(identify -format '%wx%h' smoke/window-crop.png)"
+            echo "window crop: $window_report"
+            echo "window_crop=$window_report" >> smoke/result.txt
+          fi
 
           # Navigation: the home screen must respond to input. Screenshot, send keys,
           # screenshot again, and require the frames to differ.
@@ -293,6 +310,8 @@ jobs:
           # annotations as well; that is enough to tell a real screen from an error state.
           if [[ -f smoke/window.png ]]; then
             emit "frame size: $(identify -format '%wx%h' smoke/window.png)"
+            [[ -f smoke/window-geometry.txt ]] && emit "geometry: $(tr '\n' ' ' < smoke/window-geometry.txt)"
+            [[ -f smoke/window-crop.png ]] && emit "window crop: $(identify -format '%wx%h mean=%[fx:int(mean*255)] sd=%[fx:int(standard_deviation*255)]' smoke/window-crop.png)"
             emit "dominant colours: $(convert smoke/window.png -resize 200x -colors 8 -format %c histogram:info:- 2>/dev/null | tr -s ' ' | head -5 | tr '\n' ' ' | cut -c1-400)"
             convert smoke/window.png -resize 96x36! -colorspace gray -depth 8 txt:- 2>/dev/null |
               grep -oE "gray\([0-9]+\)" | tr -d 'gray()' |
