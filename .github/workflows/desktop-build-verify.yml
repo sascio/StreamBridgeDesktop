@@ -146,7 +146,7 @@ jobs:
         if: (inputs.mode || 'compile') == 'smoke'
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool alsa-utils pulseaudio-utils ffmpeg
+          sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool ffmpeg
           app_root="composeApp/build/compose/binaries/main-release/app/StreamBridge"
           mkdir -p smoke
           export DISPLAY=:99
@@ -154,7 +154,6 @@ jobs:
           xvfb_pid=$!
           sleep 2
 
-          # StreamBridge logs through SLF4J/logback; keep everything it writes.
           launch() {
             local label="$1"; shift
             set +e
@@ -168,112 +167,120 @@ jobs:
             done
           }
 
-          # 1. Normal launch: the main window must appear and the process survive.
+          # AWT creates several top-level windows (a 10x10 stub carrying the app name,
+          # focus proxies and the real content window). Pick the largest one.
+          find_main_window() {
+            main_id=""; main_area=0; main_name=""
+            : > smoke/windows.txt
+            for id in $(xdotool search --name "." 2>/dev/null || true); do
+              name="$(xdotool getwindowname "$id" 2>/dev/null || true)"
+              geo="$(xdotool getwindowgeometry "$id" 2>/dev/null | tr '\n' ' ' || true)"
+              printf '%s\t%s\t%s\n' "$id" "$name" "$geo" >> smoke/windows.txt
+              wh="$(xdotool getwindowgeometry --shell "$id" 2>/dev/null || true)"
+              w="$(sed -n 's/^WIDTH=//p' <<<"$wh")"
+              h="$(sed -n 's/^HEIGHT=//p' <<<"$wh")"
+              area=$(( ${w:-0} * ${h:-0} ))
+              if (( area > main_area )); then
+                main_area=$area; main_id="$id"; main_name="$name"
+              fi
+            done
+            printf '%s\n' "$main_id" > smoke/main-window-id.txt
+            printf '%s\n' "$main_name" > smoke/main-window-name.txt
+            echo "largest window: id=$main_id name=$main_name area=$main_area"
+          }
+
+          capture() {
+            local target="$1"
+            import -window root "$target.png" || true
+            if [[ -n "$main_id" ]]; then
+              import -window "$main_id" "${target}-window.png" 2>/dev/null || true
+            fi
+          }
+
+          # 1. Normal launch: the app window must appear, be a usable size, and paint.
           launch shell "$app_root/bin/StreamBridge"
           sleep 20
-          windows="$(xdotool search --name "." getwindowname %@ 2>/dev/null || true)"
-          printf '%s\n' "$windows" > smoke/windows.txt
-          # Geometry tells a 1x1/unmapped window apart from a full-size blank one.
-          win_id="$(xdotool search --name "StreamBridge" | head -1 || true)"
-          if [[ -n "$win_id" ]]; then
-            xdotool getwindowgeometry "$win_id" > smoke/window-geometry.txt 2>&1 || true
-            xwininfo -id "$win_id" > smoke/window-xwininfo.txt 2>&1 || true
-            cat smoke/window-geometry.txt
-            import -window "$win_id" smoke/window-crop.png 2>/dev/null || true
-          fi
-          import -window root smoke/window.png || true
+          find_main_window
+          capture smoke/shell
           alive=no; kill -0 "$app_pid" 2>/dev/null && alive=yes
           title_ok=no; grep -q "StreamBridge" smoke/windows.txt && title_ok=yes
-          echo "shell launch: alive=$alive title=$title_ok"
 
-          # A window that exists but never painted is still a broken app, so require
-          # the screenshot to contain actual contrast rather than one flat colour.
-          render="none"
-          if [[ -f smoke/window.png ]]; then
-            read -r mean stddev <<<"$(identify -format "%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]" smoke/window.png)"
-            echo "shell window pixels: mean=$mean stddev=$stddev"
-            if (( ${stddev:-0} > 6 )); then render="yes"; else render="no"; fi
+          render="no"
+          if [[ -f smoke/shell-window.png ]]; then
+            read -r mean stddev <<<"$(identify -format "%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]" smoke/shell-window.png)"
+            echo "main window: $(identify -format '%wx%h' smoke/shell-window.png) mean=$mean stddev=$stddev"
+            if (( main_area > 200000 && ${stddev:-0} > 6 )); then render="yes"; fi
           fi
-          echo "shell render: $render"
+          echo "shell: alive=$alive title=$title_ok render=$render"
 
-          # Report how much of the window is actually non-background.
-          window_report="n/a"
-          if [[ -f smoke/window-crop.png ]]; then
-            read -r wmean wstd <<<"$(identify -format "%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]" smoke/window-crop.png)"
-            window_report="mean=$wmean stddev=$wstd size=$(identify -format '%wx%h' smoke/window-crop.png)"
-            echo "window crop: $window_report"
-            echo "window_crop=$window_report" >> smoke/result.txt
-          fi
-
-          # Navigation: the home screen must respond to input. Screenshot, send keys,
-          # screenshot again, and require the frames to differ.
+          # 2. Navigation: the home screen must respond to real XTest input. There is no
+          #    window manager under bare Xvfb, so activation may fail; the click and the
+          #    un-targeted key events still reach whatever window holds focus.
           nav="skipped"
-          if [[ "$alive" == "yes" && "$render" == "yes" ]]; then
-            win_id="$(xdotool search --name "StreamBridge" | head -1 || true)"
-            if [[ -n "$win_id" ]]; then
-              cp smoke/window.png smoke/nav-before.png
-              # There is no window manager under bare Xvfb, so activate/focus may fail;
-              # real XTest input (`xdotool key` without --window, which would use
-              # XSendEvent that AWT ignores) still reaches the focused window.
-              xdotool windowactivate --sync "$win_id" 2>/dev/null ||
-                xdotool windowfocus --sync "$win_id" 2>/dev/null || true
-              xdotool mousemove 400 300 click 1 2>/dev/null || true
+          nav_change="none"
+          if [[ "$alive" == "yes" && "$render" == "yes" && -n "$main_id" ]]; then
+            nav="no"
+            cp smoke/shell-window.png smoke/nav-before.png
+            xdotool windowactivate --sync "$main_id" 2>/dev/null ||
+              xdotool windowfocus --sync "$main_id" 2>/dev/null || true
+            xdotool mousemove 400 300 click 1 2>/dev/null || true
+            sleep 2
+            step=0
+            for key in Down Down Right Return Down Escape; do
+              step=$((step + 1))
+              xdotool key --clearmodifiers "$key" 2>/dev/null || true
               sleep 2
-              step=0
-              for key in Down Down Right Return Down Escape; do
-                step=$((step + 1))
-                xdotool key --clearmodifiers "$key" 2>/dev/null || true
-                sleep 2
-                import -window root "smoke/nav-step-$step.png" || true
+              import -window "$main_id" "smoke/nav-step-$step.png" 2>/dev/null || true
+            done
+            import -window "$main_id" smoke/nav-after.png 2>/dev/null || true
+            if [[ -f smoke/nav-after.png ]]; then
+              changed="$(compare -metric AE smoke/nav-before.png smoke/nav-after.png null: 2>&1 || true)"
+              echo "navigation pixel delta: $changed"
+              if [[ "$changed" =~ ^[0-9]+$ ]] && (( changed > 500 )); then nav="yes"; fi
+              for n in 1 2 3 4 5 6; do
+                f="smoke/nav-step-$n.png"
+                [[ -f "$f" ]] || continue
+                d="$(compare -metric AE smoke/nav-before.png "$f" null: 2>&1 || true)"
+                echo "step $n delta: $d"
+                if [[ "$d" =~ ^[0-9]+$ ]] && (( d > 500 )); then nav_change="step $n (delta $d)"; break; fi
               done
-              import -window root smoke/nav-after.png || true
-              if [[ -f smoke/nav-after.png ]]; then
-                changed="$(compare -metric AE smoke/nav-before.png smoke/nav-after.png null: 2>&1 || true)"
-                echo "navigation pixel delta: $changed"
-                if [[ "$changed" =~ ^[0-9]+$ ]] && (( changed > 500 )); then nav="yes"; else nav="no"; fi
-                # Report where the first visible change happened, if any.
-                first_change="none"
-                for n in 1 2 3 4 5 6; do
-                  f="smoke/nav-step-$n.png"
-                  [[ -f "$f" ]] || continue
-                  d="$(compare -metric AE smoke/nav-before.png "$f" null: 2>&1 || true)"
-                  echo "  step $n delta: $d"
-                  if [[ "$d" =~ ^[0-9]+$ ]] && (( d > 500 )); then first_change="step $n (delta $d)"; break; fi
-                done
-                echo "first visible change: $first_change"
-                echo "nav_first_change=$first_change" >> smoke/result.txt
-              fi
             fi
           fi
-          echo "navigation responded: $nav"
+          echo "navigation: responded=$nav first_change=$nav_change"
           kill "$app_pid" 2>/dev/null || true
           wait "$app_pid" 2>/dev/null || true
 
-          # 2. Player launch: exercises libmpv + the GTK/WebKit controls overlay.
-          #    A generated 30s test clip keeps this independent of any external host.
+          # 3. Player launch: exercises libmpv and the GTK/WebKit controls overlay. A
+          #    generated clip keeps this independent of any external host.
+          player_alive="skipped"
+          player_window="skipped"
           if command -v ffmpeg >/dev/null 2>&1; then
-            ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=640x360:rate=25 -f lavfi -i sine=frequency=440 \
-              -t 30 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac smoke/clip.mp4
+            ffmpeg -hide_banner -loglevel error \
+              -f lavfi -i testsrc=size=640x360:rate=25 -f lavfi -i sine=frequency=440 \
+              -t 30 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac smoke/clip.mp4 || true
           fi
           if [[ -s smoke/clip.mp4 ]]; then
             launch player "$app_root/bin/StreamBridge" "-Dnuvio.desktop.smokePlayerUrl=file://$PWD/smoke/clip.mp4"
             sleep 25
-            plive=no; kill -0 "$app_pid" 2>/dev/null && plive=yes
-            xdotool search --name "Player Smoke" >/dev/null 2>&1 && ptitle=yes || ptitle=no
-            import -window root smoke/player.png || true
-            # The bridge writes mpv diagnostics to stderr; NUVIO_DESKTOP_DEBUG turns
-            # the chatty ones on.
-            grep -iE "mpv|player_bridge|WebKit" smoke/app-player.err.log smoke/app-player.out.log 2>/dev/null | head -40 > smoke/player-bridge.log || true
-            echo "player launch: alive=$plive title=$ptitle"
+            player_alive=no; kill -0 "$app_pid" 2>/dev/null && player_alive=yes
+            find_main_window
+            capture smoke/player
+            player_window="$(cat smoke/main-window-name.txt)"
+            grep -iE "mpv|player_bridge|WebKit" smoke/app-player.err.log 2>/dev/null | head -40 > smoke/player-bridge.log || true
             kill "$app_pid" 2>/dev/null || true
             wait "$app_pid" 2>/dev/null || true
-            echo "player_alive=$plive player_title=$ptitle render=$render nav=$nav" >> smoke/result.txt
-          else
-            echo "player_alive=skipped player_title=skipped render=$render nav=$nav" >> smoke/result.txt
           fi
+          echo "player: alive=$player_alive window=$player_window"
 
-          echo "alive=$alive title=$title_ok" >> smoke/result.txt
-          # result.txt is sourced by the gate below, so it may only hold KEY=value.
+          {
+            echo "alive=$alive"
+            echo "title=$title_ok"
+            echo "render=$render"
+            echo "nav=$nav"
+            echo "nav_first_change=$nav_change"
+            echo "player_alive=$player_alive"
+            echo "player_window=$player_window"
+          } > smoke/result.txt
           cat smoke/result.txt
           kill "$xvfb_pid" 2>/dev/null || true
 
@@ -309,11 +316,10 @@ jobs:
           # Artifacts live on blob storage, so render the captured frame coarsely into
           # annotations as well; that is enough to tell a real screen from an error state.
           if [[ -f smoke/window.png ]]; then
-            emit "frame size: $(identify -format '%wx%h' smoke/window.png)"
-            [[ -f smoke/window-geometry.txt ]] && emit "geometry: $(tr '\n' ' ' < smoke/window-geometry.txt)"
-            [[ -f smoke/window-crop.png ]] && emit "window crop: $(identify -format '%wx%h mean=%[fx:int(mean*255)] sd=%[fx:int(standard_deviation*255)]' smoke/window-crop.png)"
-            emit "dominant colours: $(convert smoke/window.png -resize 200x -colors 8 -format %c histogram:info:- 2>/dev/null | tr -s ' ' | head -5 | tr '\n' ' ' | cut -c1-400)"
-            convert smoke/window.png -resize 96x36! -colorspace gray -depth 8 txt:- 2>/dev/null |
+            emit "main window: $(cat smoke/main-window-name.txt 2>/dev/null) $(identify -format '%wx%h mean=%[fx:int(mean*255)] sd=%[fx:int(standard_deviation*255)]' smoke/shell-window.png 2>/dev/null)"
+            while IFS= read -r line; do emit "window: $line"; done < smoke/windows.txt
+            emit "dominant colours: $(convert smoke/shell-window.png -resize 200x -colors 8 -format %c histogram:info:- 2>/dev/null | tr -s ' ' | head -5 | tr '\n' ' ' | cut -c1-400)"
+            convert smoke/shell-window.png -resize 96x36! -colorspace gray -depth 8 txt:- 2>/dev/null |
               grep -oE "gray\([0-9]+\)" | tr -d 'gray()' |
               awk 'BEGIN{ramp=" .:-=+*#%@"} {i=int($1/256*10)+1; if(i>10)i=10; printf "%s", substr(ramp,i,1); c++; if(c%96==0) printf "\n"}' > smoke/ascii.txt || true
             while IFS= read -r line; do emit "screen: $line"; done < smoke/ascii.txt
@@ -357,7 +363,8 @@ jobs:
             exit 1
           fi
           if [[ "${render:-no}" != "yes" ]]; then
-            echo "The StreamBridge window rendered as a flat frame; the UI did not paint." >&2
+            echo "The StreamBridge window was missing, undersized, or a flat frame; the UI did not paint." >&2
+            echo "See the window inventory printed above and the smoke artifact." >&2
             exit 1
           fi
           if [[ "${nav:-no}" != "yes" ]]; then
