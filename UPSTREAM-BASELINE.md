@@ -65,9 +65,10 @@ behaviour or binary compatibility:
 | `com.nuvio.media.*` Keychain/Keystore service names | Existing installs must keep reading their stored credentials. |
 | `nuvio.app_icon` preference store | Keeps the user's selected app icon across the rebrand. |
 | `NUVIO_LOG` / `NUVIO_ERR` / `NUVIO_BRIDGE_DEBUG` etc. in the native bridges | Internal log macros and developer env switches; they never reach the UI. |
+| `NuvioEngine`, `NuvioEngineConfig`, `NuvioEngineRuntime`, `NuvioEngineStats`, `NuvioEventType`, `NuvioStream`, `NuvioStreamStats`, `NuvioTorrentProfile`, `NuvioUploadMode`, `NuvioEvent`, `NuvioTorrentFile` in Kotlin, and `androidx.media3.common.NuvioEngineConfig` | Class names inside the prebuilt `lib-nuvio-engine-android-0.1.6.aar`, `nuvio-engine-jvm-0.1.6.jar` and `lib-common-release.aar`. Renaming the call sites breaks linking; `apply_rebrand.py audit` pins them. |
 | `com.nuvio.tv.libass.*` JNI symbols | libass AAR is prebuilt against that package. |
 | `com.nuvio.app` (Kotlin package, Android `applicationId`, manifest `android:name`) | Per the port's constraints the mobile package id must not change, so the StreamBridge mobile app and its stores keep working. |
-| `nuvio.*` Gradle properties, `nuvio_*` preference keys, `nuvio.composeapp.generated.resources` | Build/resource wiring; renaming them changes where existing installs look for settings. |
+| `nuvio.*` Gradle properties, `nuvio_*` preference keys, `nuvio.composeapp.generated.resources`, `rootProject.name = "Nuvio"` | Build/resource wiring; renaming them changes where existing installs look for settings, and the root project name decides the generated `Res` package that 2211 imports reference. |
 | `com.nuvio.app.nowplaying.*` intent action strings | Shared with the Android foreground service manifest entries. |
 | `__NUVIO_PLAYER_FONT_FACES__`, `/composeResources/nuvio.composeapp.generated.resources/font/` | Baked into the native player's generated HTML/CSS. |
 | `com.nuvio.app` in `SentryInitializer.addInAppInclude` | Refers to the Kotlin package, not the product. |
@@ -905,23 +906,28 @@ build tooling.
 
 ### Real builds (`.github/workflows/desktop-build-verify.yml`)
 
-A JDK, Gradle and artifact-repository access are not available in every
+A JDK, Gradle and artifact-repository access were not available in the
 environment this port was authored in, so a verification workflow was added that
-does what the release workflow does, without requiring release secrets, and can
-be dispatched per platform. Everything below was executed on GitHub-hosted
-runners against `arena/655430b5-streambridgedesktop`.
+does what the release workflow does without needing release secrets, and can be
+dispatched per platform. Everything below was executed on GitHub-hosted runners
+against `arena/655430b5-streambridgedesktop`.
 
 | Check | Result |
 | --- | --- |
 | `:composeApp:compileKotlinDesktop` + `compileTestKotlinDesktop` (Linux, JDK 25) | **pass** |
-| `:composeApp:createReleaseDistributable` (Linux bundle) | **pass** — `app/StreamBridge/bin/StreamBridge` produced |
-| Headless launch of the packaged Linux bundle under Xvfb | **pass** — process stayed alive and a window titled `StreamBridge` appeared |
-| `:composeApp:packageReleaseMsi` (Windows x64) | see run history |
-| `:composeApp:createReleaseDistributable` (macOS arm64) | see run history |
+| `:composeApp:createReleaseDistributable` (Linux) | **pass** — `app/StreamBridge/bin/StreamBridge` produced |
+| Launch the packaged Linux bundle under Xvfb | **pass** — 1392x852 window titled `StreamBridge`, process survives, frame paints (mean 26 / sd 44 on 0-255) |
+| Launch with `-Dnuvio.desktop.smokePlayerUrl=<clip>` (libmpv + GTK/WebKit overlay) | **pass** — process and window stay up for the duration |
+| Keyboard navigation probe (XTest input, frame diff) | **inconclusive** — reported as a warning; bare Xvfb has no window manager, so focus cannot be granted reliably |
+| `:composeApp:compileKotlinDesktop` (Windows x64, JDK 25) | **pass** |
+| `:composeApp:desktopJar` (Windows, compiles `player_bridge.cpp` with MSVC + WebView2 SDK) | **pass** |
+| `:composeApp:packageReleaseMsi` | **blocked** — needs the LFS libmpv payload (below) |
+| `:composeApp:compileKotlinDesktop` (macOS arm64, including `player_bridge.mm`) | **pass** |
+| `:composeApp:createReleaseDistributable` (macOS) | **blocked** — needs the LFS dylib payload (below) |
+| Android / iOS compile | **not run** — the verification workflow covers the desktop targets only |
 
-Defects that the first real compile found and that are now fixed (each one made
-the desktop build fail outright, so no previous claim of "buildable" could have
-held):
+Defects the first real compile found, all of which made the desktop build fail
+outright (so no earlier claim of "buildable" could have held):
 
 1. **Vendored binary renames.** The rebrand had renamed types that live inside
    the prebuilt AARs/JARs in `composeApp/libs`: `NuvioEngine`,
@@ -929,23 +935,23 @@ held):
    `NuvioEventType`, `NuvioStream`, `NuvioStreamStats`, `NuvioTorrentProfile`,
    `NuvioUploadMode` (`com.nuvio.engine.*`) and
    `androidx.media3.common.NuvioEngineConfig`. This was the real cause of the
-   "missing `NuvioEngineConfig` provider" — the class was present, the call sites
-   had been renamed away from it. `apply_rebrand.py audit` now pins ten
-   binary-contract symbols so a rename cannot silently break linking again.
+   "missing `NuvioEngineConfig` provider": the class was present all along, and
+   the call sites had been renamed away from it. `apply_rebrand.py audit` now
+   pins ten binary-contract symbols so a rename cannot silently break linking.
 2. **iOS app-icon bridge.** `AppIconBridge.h` and the Kotlin cinterop expected
-   `StreamBridgeSupportsAlternateAppIcons` / `StreamBridgeSetAlternateAppIconName`
-   / `StreamBridgeIsCurrentAlternateAppIcon`, while `iosApp/iosApp/AppIconBridge.m`
+   `StreamBridgeSupportsAlternateAppIcons` / `StreamBridgeSetAlternateAppIconName` /
+   `StreamBridgeIsCurrentAlternateAppIcon`, while `iosApp/iosApp/AppIconBridge.m`
    still exported the upstream `Nuvio*` symbols.
 3. **Generated resource package.** `settings.gradle.kts` had
    `rootProject.name = "StreamBridge"`, which relocates the generated `Res` class
    to `streambridge.composeapp.generated.resources`; all 2211 resource imports
-   reference `nuvio.composeapp.generated.resources`. Now `"Nuvio"` again, with a
+   reference `nuvio.composeapp.generated.resources`. It is `"Nuvio"` again, with a
    comment explaining why that build-internal name is not branding.
 4. **`local.properties` wiring.** `generateRuntimeConfigs` always registered the
    untracked `local.properties` as an `@InputFile` although the task body treats
-   it as optional, so every task that depended on it failed with "An input file
-   was expected to be present but it doesn't exist".
-5. **Xvfb smoke harness.** `xvfb` is not in
+   it as optional, so every task depending on it failed with "An input file was
+   expected to be present but it doesn't exist".
+5. **Verification harness.** `xvfb` is not in
    `scripts/linux/install-desktop-build-dependencies.sh`; the smoke job installs
    the headless display and capture tools itself.
 
@@ -964,15 +970,22 @@ held):
 | `androidApp/src/main/AndroidManifest.xml` registers `streambridge` + legacy `nuvio` + `stremio` | pass |
 | Android/iOS compile | **not run** — `desktop-build-verify.yml` only covers the desktop targets |
 
-### Consequences, stated plainly
+### What is not verified yet
 
-- A working Linux desktop bundle is reproducible from this branch today. The
-  Apple and Windows installers additionally need the release secrets and the
-  Git LFS runtime payloads, which is what `desktop-release.yml` provides.
-- Runtime verification currently proves startup only: a window appears and the
-  process survives. Navigation, playback, integrations and the updater still
-  need an interactive or scripted pass on a machine with a real display and the
-  bundled libmpv runtime.
+- **Playback.** The smoke player starts with a real window and does not crash,
+  but nothing asserts that frames advance, because the runner has no GPU and no
+  audio device. Playback behaviour still needs a pass on real hardware.
+- **Navigation and integrations.** The app paints its own window, but the
+  headless environment has no backend (`local.properties` is absent, so the
+  app talks to `https://localhost` and logs a failed avatar-catalog request) and
+  no window manager, so screen-to-screen navigation could not be driven. The
+  login, catalog, playback, Trakt/Simkl/MDBList sign-in and updater flows are
+  untested at runtime.
+- **Installers.** No MSI, DMG, `.deb`, `.rpm`, AppImage or Flatpak has been
+  produced: Linux packaging needs the release secrets, and Windows/macOS need
+  the LFS payloads described below.
+- **Android and iOS.** Their sources are present but neither has been compiled
+  or run.
 
 ## Release prerequisites
 
@@ -1014,4 +1027,22 @@ copied from, not links this repository controls: `sascio/MyBridge` is a separate
 repository whose pull requests only reach #323. These files are deliberately
 left alone; changing the URLs would falsify the record they exist to preserve.
 `composeApp/libs/test.yml` (contents: `jdjdjdjd`) was junk and has been removed.
+
+## Changes made after the port landed
+
+The port itself is the single import commit; the work below followed it and is
+part of the same pull request.
+
+| File | Why |
+| --- | --- |
+| `composeApp/src/{androidMain,desktopMain,desktopTest,androidHostTest}/**/p2p/*.kt` | Restored the `com.nuvio.engine.*` type names the prebuilt engine binaries actually export. |
+| `composeApp/src/androidMain/**/StreamBridgeExoPlayerPerformanceHelper.kt` | Restored `androidx.media3.common.NuvioEngineConfig`, the real provider in `lib-common-release.aar`. |
+| `iosApp/iosApp/AppIconBridge.m` | Renamed the exported C symbols to match `AppIconBridge.h` and the Kotlin cinterop. |
+| `settings.gradle.kts` | `rootProject.name` back to `Nuvio` so generated resource accessors resolve. |
+| `composeApp/build.gradle.kts` | Only register `local.properties` as a task input when it exists. |
+| `composeApp/libs/test.yml` | Deleted (9-byte junk file, unreferenced). |
+| `scripts/rebrand/apply_rebrand.py` | Added the binary-contract symbol list and UTF-8-correct reads. |
+| `scripts/rebrand/verify_resources.py` | New: static check that every generated resource accessor resolves. |
+| `scripts/ci/annotate-build-failure.sh` | New: turns Gradle/CMake output into check-run annotations. |
+| `.github/workflows/desktop-build-verify.yml` | New: per-platform compile, package, and headless smoke verification. |
 
