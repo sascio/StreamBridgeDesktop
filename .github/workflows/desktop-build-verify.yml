@@ -195,19 +195,37 @@ jobs:
             win_id="$(xdotool search --name "StreamBridge" | head -1 || true)"
             if [[ -n "$win_id" ]]; then
               cp smoke/window.png smoke/nav-before.png
-              xdotool windowactivate --sync "$win_id" 2>/dev/null || true
-              sleep 1
-              for key in Down Down Right Return Down; do
-                xdotool key --window "$win_id" "$key" 2>/dev/null || true
+              # There is no window manager under bare Xvfb, so activate/focus may fail;
+              # real XTest input (`xdotool key` without --window, which would use
+              # XSendEvent that AWT ignores) still reaches the focused window.
+              xdotool windowactivate --sync "$win_id" 2>/dev/null ||
+                xdotool windowfocus --sync "$win_id" 2>/dev/null || true
+              xdotool mousemove 400 300 click 1 2>/dev/null || true
+              sleep 2
+              step=0
+              for key in Down Down Right Return Down Escape; do
+                step=$((step + 1))
+                xdotool key --clearmodifiers "$key" 2>/dev/null || true
                 sleep 2
+                import -window root "smoke/nav-step-$step.png" || true
               done
               import -window root smoke/nav-after.png || true
               if [[ -f smoke/nav-after.png ]]; then
                 changed="$(compare -metric AE smoke/nav-before.png smoke/nav-after.png null: 2>&1 || true)"
                 echo "navigation pixel delta: $changed"
                 if [[ "$changed" =~ ^[0-9]+$ ]] && (( changed > 500 )); then nav="yes"; else nav="no"; fi
+                # Report where the first visible change happened, if any.
+                first_change="none"
+                for n in 1 2 3 4 5 6; do
+                  f="smoke/nav-step-$n.png"
+                  [[ -f "$f" ]] || continue
+                  d="$(compare -metric AE smoke/nav-before.png "$f" null: 2>&1 || true)"
+                  echo "  step $n delta: $d"
+                  if [[ "$d" =~ ^[0-9]+$ ]] && (( d > 500 )); then first_change="step $n (delta $d)"; break; fi
+                done
+                echo "first visible change: $first_change"
+                echo "nav_first_change=$first_change" >> smoke/result.txt
               fi
-              import -window root smoke/after-nav.png || true
             fi
           fi
           echo "navigation responded: $nav"
