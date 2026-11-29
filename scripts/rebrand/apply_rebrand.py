@@ -30,6 +30,15 @@ import re
 import sys
 from pathlib import Path
 
+def read(path: Path) -> str:
+    """Read as UTF-8 regardless of platform default encoding.
+
+    Windows would otherwise decode repository files as cp1252, which both hides
+    tokens containing non-ASCII text and fails outright on some files.
+    """
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
 ROOT = Path(__file__).resolve().parents[2]
 
 TEXT_SUFFIXES = {
@@ -377,14 +386,14 @@ def audit() -> int:
         path = ROOT / relative
         if not path.is_file():
             problems.append(f"missing file {relative}")
-        elif token not in path.read_text():
+        elif token not in read(path):
             problems.append(f"{relative}: protected token lost -> {token!r}")
 
     for relative, token in BINARY_CONTRACT_IMPORTS:
         path = ROOT / relative
         if not path.is_file():
             problems.append(f"missing file {relative}")
-        elif token not in path.read_text():
+        elif token not in read(path):
             problems.append(f"{relative}: binary-contract symbol lost -> {token!r}")
 
     for relative in REQUIRED_FILES:
@@ -395,12 +404,12 @@ def audit() -> int:
         path = ROOT / relative
         if not path.is_file():
             problems.append(f"missing file {relative}")
-        elif token not in path.read_text():
+        elif token not in read(path):
             problems.append(f"{relative}: scheme registration lost -> {token!r}")
 
     for relative, token in BRAND_COPY:
         path = ROOT / relative
-        if not path.is_file() or token not in path.read_text():
+        if not path.is_file() or token not in read(path):
             problems.append(f"{relative}: brand copy missing -> {token!r}")
 
     seen: set[str] = set()
@@ -441,11 +450,11 @@ def apply() -> int:
     touched: list[str] = []
     for path in iter_text_files():
         relative = str(path.relative_to(ROOT))
-        original = path.read_text()
+        original = read(path)
         updated = rebrand_text(relative, original)
         if updated != original:
             touched.append(relative)
-            path.write_text(updated)
+            path.write_text(updated, encoding="utf-8")
 
     print(f"Applied the mechanical rebrand to {len(touched)} file(s).")
     for name in sorted(touched)[:40]:

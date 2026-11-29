@@ -43,7 +43,7 @@ def main() -> int:
         except ET.ParseError as error:
             problems.append(f"{path.relative_to(ROOT)}: not well-formed ({error})")
             continue
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8", errors="replace")
         seen = collections.Counter(m.group(2) for m in STRING_ELEMENT.finditer(text))
         for name, count in seen.items():
             if count > 1:
@@ -58,7 +58,7 @@ def main() -> int:
 
     used: dict[str, set[str]] = {kind: set() for kind in ACCESSOR}
     for path in (ROOT / "composeApp/src").rglob("*.kt"):
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8", errors="replace")
         for kind, pattern in ACCESSOR.items():
             used[kind].update(pattern.findall(text))
 
