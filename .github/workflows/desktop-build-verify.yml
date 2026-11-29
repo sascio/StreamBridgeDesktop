@@ -315,17 +315,18 @@ jobs:
           }
           # Artifacts live on blob storage, so render the captured frame coarsely into
           # annotations as well; that is enough to tell a real screen from an error state.
-          if [[ -f smoke/window.png ]]; then
+          if [[ -f smoke/shell-window.png ]]; then
             emit "main window: $(cat smoke/main-window-name.txt 2>/dev/null) $(identify -format '%wx%h mean=%[fx:int(mean*255)] sd=%[fx:int(standard_deviation*255)]' smoke/shell-window.png 2>/dev/null)"
             while IFS= read -r line; do emit "window: $line"; done < smoke/windows.txt
             emit "dominant colours: $(convert smoke/shell-window.png -resize 200x -colors 8 -format %c histogram:info:- 2>/dev/null | tr -s ' ' | head -5 | tr '\n' ' ' | cut -c1-400)"
-            convert smoke/shell-window.png -resize 96x36! -colorspace gray -depth 8 txt:- 2>/dev/null |
-              grep -oE "gray\([0-9]+\)" | tr -d 'gray()' |
-              awk 'BEGIN{ramp=" .:-=+*#%@"} {i=int($1/256*10)+1; if(i>10)i=10; printf "%s", substr(ramp,i,1); c++; if(c%96==0) printf "\n"}' > smoke/ascii.txt || true
+            # Raw gray bytes, one row per line, mapped onto a 10-step ramp.
+            convert smoke/shell-window.png -resize 96x36! -colorspace gray -depth 8 gray:- 2>/dev/null |
+              od -An -v -tu1 -w96 |
+              awk 'BEGIN{ramp=" .:-=+*#%@"} {line=""; for(i=1;i<=NF;i++){idx=int($i/26)+1; if(idx>10)idx=10; line=line substr(ramp,idx,1)}; print line}' > smoke/ascii.txt || true
             while IFS= read -r line; do emit "screen: $line"; done < smoke/ascii.txt
           fi
           emit "result: $(tr '\n' ' ' < smoke/result.txt 2>/dev/null)"
-          emit "windows: $(tr '\n' ' ' < smoke/windows.txt 2>/dev/null | cut -c1-300)"
+          emit "windows: $(tr '\t' ' ' < smoke/windows.txt 2>/dev/null | tr '\n' ' ' | cut -c1-600)"
           # Failures surface at the head of a JVM stack trace, so report those lines.
           emit "first stderr lines: $(head -12 smoke/app-shell.err.log 2>/dev/null | tr '\n' '|' | cut -c1-600)"
           # Report each error's first frame plus the first line of its stack trace, so a
