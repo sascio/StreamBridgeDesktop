@@ -1,0 +1,7 @@
+composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll filter=lfs diff=lfs merge=lfs -text
+composeApp/src/desktopMain/native/macos/runtime/**/*.dylib filter=lfs diff=lfs merge=lfs -text
+
+# Vendored engine/decoder payloads (libnuvio_engine.*, nuvio_engine.dll, the
+# lib-nuvio-engine / decoder / libass AARs) are large binary blobs committed
+# directly by upstream, not LFS objects: keep them out of LFS here too so the
+# bytes stay identical to upstream and builds do not need a pointer fetch.
