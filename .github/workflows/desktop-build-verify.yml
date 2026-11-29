@@ -227,6 +227,20 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+          # The step summary lives on the same blob storage as the job log, so the
+          # same evidence is also emitted as a check-run annotation, which the API
+          # serves directly.
+          emit() {
+            local line="$1"
+            line="${line//$'\r'/}"
+            line="${line:0:900}"
+            [[ -z "$line" ]] && line="<blank>"
+            echo "::notice title=smoke::${line}"
+          }
+          emit "result: $(tr '\n' ' ' < smoke/result.txt 2>/dev/null)"
+          emit "windows: $(tr '\n' ' ' < smoke/windows.txt 2>/dev/null | cut -c1-300)"
+          while IFS= read -r line; do emit "app: $line"; done < <(tail -30 smoke/app-shell.err.log 2>/dev/null)
+
       - name: Upload headless smoke evidence
         if: (inputs.mode || 'compile') == 'smoke'
         uses: actions/upload-artifact@v7
