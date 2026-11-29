@@ -146,34 +146,66 @@ jobs:
         if: (inputs.mode || 'compile') == 'smoke'
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool
+          sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool alsa-utils pulseaudio-utils
           app_root="composeApp/build/compose/binaries/main-release/app/StreamBridge"
           mkdir -p smoke
           export DISPLAY=:99
           Xvfb :99 -screen 0 1440x900x24 >smoke/xvfb.log 2>&1 &
+          xvfb_pid=$!
           sleep 2
-          # The app writes its own log; give it time to finish first paint.
-          "$app_root/bin/StreamBridge" >smoke/app-stdout.log 2>smoke/app-stderr.log &
-          app_pid=$!
-          for _ in $(seq 1 60); do
-            sleep 2
-            if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
-            if xdotool search --name "StreamBridge" >/dev/null 2>&1; then break; fi
-          done
-          echo "--- windows seen by X ---"
-          xdotool search --name "." getwindowname %@ 2>/dev/null | head -30 || true
+
+          # StreamBridge logs through SLF4J/logback; keep everything it writes.
+          launch() {
+            local label="$1"; shift
+            set +e
+            "$@" >"smoke/app-$label.out.log" 2>"smoke/app-$label.err.log" &
+            app_pid=$!
+            set -e
+            for _ in $(seq 1 75); do
+              sleep 2
+              kill -0 "$app_pid" 2>/dev/null || break
+              xdotool search --name "StreamBridge" >/dev/null 2>&1 && break
+            done
+          }
+
+          # 1. Normal launch: the main window must appear and the process survive.
+          launch shell "$app_root/bin/StreamBridge"
+          sleep 20
+          windows="$(xdotool search --name "." getwindowname %@ 2>/dev/null || true)"
+          printf '%s\n' "$windows" > smoke/windows.txt
           import -window root smoke/window.png || true
-          echo "--- app stdout (tail) ---"; tail -50 smoke/app-stdout.log || true
-          echo "--- app stderr (tail) ---"; tail -100 smoke/app-stderr.log || true
-          alive=no
-          if kill -0 "$app_pid" 2>/dev/null; then alive=yes; fi
-          echo "process alive after 120s: $alive"
-          title_ok=no
-          if xdotool search --name "StreamBridge" >/dev/null 2>&1; then title_ok=yes; fi
-          echo "window titled StreamBridge: $title_ok"
+          alive=no; kill -0 "$app_pid" 2>/dev/null && alive=yes
+          title_ok=no; grep -q "StreamBridge" smoke/windows.txt && title_ok=yes
+          echo "shell launch: alive=$alive title=$title_ok"
           kill "$app_pid" 2>/dev/null || true
-          echo "alive=$alive title=$title_ok" > smoke/result.txt
+          wait "$app_pid" 2>/dev/null || true
+
+          # 2. Player launch: exercises libmpv + the GTK/WebKit controls overlay.
+          #    A generated 30s test clip keeps this independent of any external host.
+          if command -v ffmpeg >/dev/null 2>&1; then
+            ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=640x360:rate=25 -f lavfi -i sine=frequency=440 \
+              -t 30 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac smoke/clip.mp4
+          fi
+          if [[ -s smoke/clip.mp4 ]]; then
+            launch player "$app_root/bin/StreamBridge" "-Dnuvio.desktop.smokePlayerUrl=file://$PWD/smoke/clip.mp4"
+            sleep 25
+            plive=no; kill -0 "$app_pid" 2>/dev/null && plive=yes
+            xdotool search --name "Player Smoke" >/dev/null 2>&1 && ptitle=yes || ptitle=no
+            import -window root smoke/player.png || true
+            # The bridge writes mpv diagnostics to stderr; NUVIO_DESKTOP_DEBUG turns
+            # the chatty ones on.
+            grep -iE "mpv|player_bridge|WebKit" smoke/app-player.err.log smoke/app-player.out.log 2>/dev/null | head -40 > smoke/player-bridge.log || true
+            echo "player launch: alive=$plive title=$ptitle"
+            kill "$app_pid" 2>/dev/null || true
+            wait "$app_pid" 2>/dev/null || true
+            echo "player_alive=$plive player_title=$ptitle" >> smoke/result.txt
+          else
+            echo "player: skipped (no test clip)" >> smoke/result.txt
+          fi
+
+          echo "alive=$alive title=$title_ok" >> smoke/result.txt
           cat smoke/result.txt
+          kill "$xvfb_pid" 2>/dev/null || true
 
       - name: Upload headless smoke evidence
         if: (inputs.mode || 'compile') == 'smoke'
@@ -196,6 +228,11 @@ jobs:
           if [[ "${title}" != "yes" ]]; then
             echo "No window titled 'StreamBridge' appeared; see window.png in the artifact." >&2
             exit 1
+          fi
+          # Playback is reported, not enforced: the runner has no GPU and no audio
+          # device, so a failure here is evidence to inspect rather than a verdict.
+          if [[ "${player_alive:-no}" != "yes" ]]; then
+            echo "::warning title=Player smoke test::The smoke player did not stay up; see smoke/player.png and smoke/app-player.*.log"
           fi
 
   windows:

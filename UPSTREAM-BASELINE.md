@@ -973,3 +973,45 @@ held):
   process survives. Navigation, playback, integrations and the updater still
   need an interactive or scripted pass on a machine with a real display and the
   bundled libmpv runtime.
+
+## Release prerequisites
+
+`desktop-release.yml` is the only workflow that produces installers, and it
+refuses to run without repository configuration. Nothing below can be verified
+from outside the repository, because listing repository secrets requires admin
+access.
+
+| Name | Kind | Needed by | Effect if absent |
+| --- | --- | --- | --- |
+| `STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64` | secret | every job (`configure-desktop-runtime.sh`) | the job exits before building; it must decode to a `local.properties` containing `NUVIO_SUPABASE_URL`, `NUVIO_SUPABASE_ANON_KEY`, `TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET` and (Windows) `MDBLIST_CLIENT_ID` |
+| `SENTRY_AUTH_TOKEN` | secret | every job | job exits before building |
+| `SENTRY_DESKTOP_DSN` | secret | every job | job exits before building |
+| `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD` | secret | macOS signing | clean build, unsigned bundle, no notarization |
+| `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_APP_PASSWORD` | secret | macOS notarization | clean build, unsigned bundle |
+| `MACOS_CERTIFICATE_SHA256`, `MACOS_NOTARY_TEAM_ID`, `MACOS_SIGNING_IDENTITY`, `MACOS_NOTARY_PROFILE` | repository variable | macOS signing/notarization | clean build, unsigned bundle |
+
+### Blocking the Windows and macOS installers
+
+The native runtime payloads are Git LFS objects that were never uploaded to this
+repository. Enumerating them from the tree and asking the LFS batch API for each
+one returns `404 Object does not exist on the server`:
+
+- `composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll` (115320296 bytes)
+- the `composeApp/src/desktopMain/native/macos/runtime/{arm64,x86_64}/*.dylib` set
+
+`desktop-release.yml` pulls these with `git lfs pull` and aborts if the file is
+still a pointer, so the MSI and DMG/`.app` jobs cannot succeed until the objects
+are uploaded (`git lfs push origin <branch>` from a machine that has them). The
+Linux bundle does not use them: it links the system libmpv installed by
+`scripts/linux/install-desktop-build-dependencies.sh`.
+
+## Out-of-scope repository files
+
+`store.json`, `store-beta.json` and `docs/subtitle-autosync.md` are upstream
+release-metadata and provenance files. Their URLs (including
+`sascio/MyBridge` PR links) are historical records of the project they were
+copied from, not links this repository controls: `sascio/MyBridge` is a separate
+repository whose pull requests only reach #323. These files are deliberately
+left alone; changing the URLs would falsify the record they exist to preserve.
+`composeApp/libs/test.yml` (contents: `jdjdjdjd`) was junk and has been removed.
+
