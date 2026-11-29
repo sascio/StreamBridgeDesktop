@@ -177,6 +177,40 @@ jobs:
           alive=no; kill -0 "$app_pid" 2>/dev/null && alive=yes
           title_ok=no; grep -q "StreamBridge" smoke/windows.txt && title_ok=yes
           echo "shell launch: alive=$alive title=$title_ok"
+
+          # A window that exists but never painted is still a broken app, so require
+          # the screenshot to contain actual contrast rather than one flat colour.
+          render="none"
+          if [[ -f smoke/window.png ]]; then
+            read -r mean stddev <<<"$(identify -format "%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]" smoke/window.png)"
+            echo "shell window pixels: mean=$mean stddev=$stddev"
+            if (( ${stddev:-0} > 6 )); then render="yes"; else render="no"; fi
+          fi
+          echo "shell render: $render"
+
+          # Navigation: the home screen must respond to input. Screenshot, send keys,
+          # screenshot again, and require the frames to differ.
+          nav="skipped"
+          if [[ "$alive" == "yes" && "$render" == "yes" ]]; then
+            win_id="$(xdotool search --name "StreamBridge" | head -1 || true)"
+            if [[ -n "$win_id" ]]; then
+              cp smoke/window.png smoke/nav-before.png
+              xdotool windowactivate --sync "$win_id" 2>/dev/null || true
+              sleep 1
+              for key in Down Down Right Return Down; do
+                xdotool key --window "$win_id" "$key" 2>/dev/null || true
+                sleep 2
+              done
+              import -window root smoke/nav-after.png || true
+              if [[ -f smoke/nav-after.png ]]; then
+                changed="$(compare -metric AE smoke/nav-before.png smoke/nav-after.png null: 2>&1 || true)"
+                echo "navigation pixel delta: $changed"
+                if [[ "$changed" =~ ^[0-9]+$ ]] && (( changed > 500 )); then nav="yes"; else nav="no"; fi
+              fi
+              import -window root smoke/after-nav.png || true
+            fi
+          fi
+          echo "navigation responded: $nav"
           kill "$app_pid" 2>/dev/null || true
           wait "$app_pid" 2>/dev/null || true
 
@@ -198,9 +232,9 @@ jobs:
             echo "player launch: alive=$plive title=$ptitle"
             kill "$app_pid" 2>/dev/null || true
             wait "$app_pid" 2>/dev/null || true
-            echo "player_alive=$plive player_title=$ptitle" >> smoke/result.txt
+            echo "player_alive=$plive player_title=$ptitle render=$render nav=$nav" >> smoke/result.txt
           else
-            echo "player_alive=skipped player_title=skipped" >> smoke/result.txt
+            echo "player_alive=skipped player_title=skipped render=$render nav=$nav" >> smoke/result.txt
           fi
 
           echo "alive=$alive title=$title_ok" >> smoke/result.txt
@@ -274,6 +308,13 @@ jobs:
           if [[ "${title}" != "yes" ]]; then
             echo "No window titled 'StreamBridge' appeared; see window.png in the artifact." >&2
             exit 1
+          fi
+          if [[ "${render:-no}" != "yes" ]]; then
+            echo "The StreamBridge window rendered as a flat frame; the UI did not paint." >&2
+            exit 1
+          fi
+          if [[ "${nav:-no}" != "yes" ]]; then
+            echo "::warning title=Navigation smoke test::Keyboard input produced no visible change; see nav-before.png and nav-after.png"
           fi
           # Playback is reported, not enforced: the runner has no GPU and no audio
           # device, so a failure here is evidence to inspect rather than a verdict.
