@@ -200,10 +200,11 @@ jobs:
             wait "$app_pid" 2>/dev/null || true
             echo "player_alive=$plive player_title=$ptitle" >> smoke/result.txt
           else
-            echo "player: skipped (no test clip)" >> smoke/result.txt
+            echo "player_alive=skipped player_title=skipped" >> smoke/result.txt
           fi
 
           echo "alive=$alive title=$title_ok" >> smoke/result.txt
+          # result.txt is sourced by the gate below, so it may only hold KEY=value.
           cat smoke/result.txt
           kill "$xvfb_pid" 2>/dev/null || true
 
