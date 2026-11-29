@@ -313,33 +313,33 @@ jobs:
             [[ -z "$line" ]] && line="<blank>"
             echo "::notice title=smoke::${line}"
           }
-          # Artifacts live on blob storage, so render the captured frame coarsely into
-          # annotations as well; that is enough to tell a real screen from an error state.
+          emit "result: $(tr '\n' ' ' < smoke/result.txt 2>/dev/null)"
+          emit "windows: $(tr '\t' ' ' < smoke/windows.txt 2>/dev/null | tr '\n' ' ' | cut -c1-600)"
           if [[ -f smoke/shell-window.png ]]; then
-            emit "main window: $(cat smoke/main-window-name.txt 2>/dev/null) $(identify -format '%wx%h mean=%[fx:int(mean*255)] sd=%[fx:int(standard_deviation*255)]' smoke/shell-window.png 2>/dev/null)"
-            while IFS= read -r line; do emit "window: $line"; done < smoke/windows.txt
-            emit "dominant colours: $(convert smoke/shell-window.png -resize 200x -colors 8 -format %c histogram:info:- 2>/dev/null | tr -s ' ' | head -5 | tr '\n' ' ' | cut -c1-400)"
-            # Raw gray bytes, one row per line, mapped onto a 10-step ramp.
-            convert smoke/shell-window.png -resize 96x36! -colorspace gray -depth 8 gray:- 2>/dev/null |
-              od -An -v -tu1 -w96 |
+            emit "main window: $(cat smoke/main-window-name.txt 2>/dev/null) $(identify -format '%wx%h mean=%[fx:int(mean*255)] sd=%[fx:int(standard_deviation*255)]' smoke/shell-window.png)"
+            emit "dominant colours: $(convert smoke/shell-window.png -resize 160x -colors 6 -format %c histogram:info:- 2>/dev/null | tr -s ' ' | awk '{print $1, $3}' | head -6 | tr '\n' ' ')"
+          fi
+          # Coarse preview of the frame (check runs accept at most 50 annotations).
+          if [[ -f smoke/shell-window.png ]]; then
+            convert smoke/shell-window.png -resize 88x20! -colorspace gray -depth 8 gray:- 2>/dev/null |
+              od -An -v -tu1 -w88 |
               awk 'BEGIN{ramp=" .:-=+*#%@"} {line=""; for(i=1;i<=NF;i++){idx=int($i/26)+1; if(idx>10)idx=10; line=line substr(ramp,idx,1)}; print line}' > smoke/ascii.txt || true
             while IFS= read -r line; do emit "screen: $line"; done < smoke/ascii.txt
           fi
-          emit "result: $(tr '\n' ' ' < smoke/result.txt 2>/dev/null)"
-          emit "windows: $(tr '\t' ' ' < smoke/windows.txt 2>/dev/null | tr '\n' ' ' | cut -c1-600)"
+
           # Failures surface at the head of a JVM stack trace, so report those lines.
           emit "first stderr lines: $(head -12 smoke/app-shell.err.log 2>/dev/null | tr '\n' '|' | cut -c1-600)"
           # Report each error's first frame plus the first line of its stack trace, so a
           # log without the head of the exception is still identifiable.
           for log in smoke/app-shell.err.log smoke/app-player.err.log; do
-            [[ -f "$log" ]] && grep -nE "^(Exception|Error|Caused by:|[A-Za-z0-9_.]*Exception|[A-Za-z0-9_.]*Error:)" "$log" | head -6 | while IFS=: read -r lineno text; do
+            [[ -f "$log" ]] && grep -nE "^(Exception|Error|Caused by:|[A-Za-z0-9_.]*Exception|[A-Za-z0-9_.]*Error:)" "$log" | head -3 | while IFS=: read -r lineno text; do
               emit "error in $(basename "$log"):${lineno} $text"
               sed -n "$((lineno + 1)),$((lineno + 3))p" "$log" | grep -E "^\s+at " | head -2 | while IFS= read -r frame; do
                 emit "  frame: $frame"
               done
             done
           done
-          while IFS= read -r line; do emit "app: $line"; done < <(tail -20 smoke/app-shell.out.log 2>/dev/null)
+          while IFS= read -r line; do emit "app: $line"; done < <(tail -6 smoke/app-shell.out.log 2>/dev/null)
 
       - name: Upload headless smoke evidence
         if: (inputs.mode || 'compile') == 'smoke'
