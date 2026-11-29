@@ -146,7 +146,7 @@ jobs:
         if: (inputs.mode || 'compile') == 'smoke'
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool alsa-utils pulseaudio-utils
+          sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool alsa-utils pulseaudio-utils ffmpeg
           app_root="composeApp/build/compose/binaries/main-release/app/StreamBridge"
           mkdir -p smoke
           export DISPLAY=:99
@@ -239,7 +239,13 @@ jobs:
           }
           emit "result: $(tr '\n' ' ' < smoke/result.txt 2>/dev/null)"
           emit "windows: $(tr '\n' ' ' < smoke/windows.txt 2>/dev/null | cut -c1-300)"
-          while IFS= read -r line; do emit "app: $line"; done < <(tail -30 smoke/app-shell.err.log 2>/dev/null)
+          # Failures surface at the head of a JVM stack trace, so report those lines.
+          emit "first stderr lines: $(head -12 smoke/app-shell.err.log 2>/dev/null | tr '\n' '|' | cut -c1-600)"
+          while IFS= read -r line; do emit "exception: $line"; done < <(
+            grep -hE "^(Exception|Error|Caused by:|[A-Za-z.]*Exception|\s+at (com\.nuvio|org\.jetbrains\.skiko\.SkiaLayer))" \
+              smoke/app-shell.err.log smoke/app-player.err.log 2>/dev/null | head -12
+          )
+          while IFS= read -r line; do emit "app: $line"; done < <(tail -20 smoke/app-shell.out.log 2>/dev/null)
 
       - name: Upload headless smoke evidence
         if: (inputs.mode || 'compile') == 'smoke'
