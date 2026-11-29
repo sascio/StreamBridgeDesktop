@@ -1,8 +1,8 @@
 package com.nuvio.app.features.p2p
 
-import com.nuvio.engine.StreamBridgeEngineConfig
-import com.nuvio.engine.StreamBridgeTorrentProfile
-import com.nuvio.engine.StreamBridgeUploadMode
+import com.nuvio.engine.NuvioEngineConfig
+import com.nuvio.engine.NuvioTorrentProfile
+import com.nuvio.engine.NuvioUploadMode
 import java.io.File
 
 internal fun buildStreamBridgeEngineConfig(
@@ -11,19 +11,19 @@ internal fun buildStreamBridgeEngineConfig(
     uploadEnabled: Boolean,
     torrentProfile: P2pTorrentProfile,
     diskCacheCapacityBytes: Long,
-): StreamBridgeEngineConfig = StreamBridgeEngineConfig(
+): NuvioEngineConfig = NuvioEngineConfig(
     dataDirectory = stateDirectory,
     cacheDirectory = cacheDirectory,
     diskCacheCapacityBytes = diskCacheCapacityBytes,
     torrentProfile = when (torrentProfile) {
-        P2pTorrentProfile.SOFT -> StreamBridgeTorrentProfile.Soft
-        P2pTorrentProfile.BALANCED -> StreamBridgeTorrentProfile.Balanced
-        P2pTorrentProfile.FAST -> StreamBridgeTorrentProfile.Fast
+        P2pTorrentProfile.SOFT -> NuvioTorrentProfile.Soft
+        P2pTorrentProfile.BALANCED -> NuvioTorrentProfile.Balanced
+        P2pTorrentProfile.FAST -> NuvioTorrentProfile.Fast
     },
     uploadMode = if (uploadEnabled) {
-        StreamBridgeUploadMode.Unlimited
+        NuvioUploadMode.Unlimited
     } else {
-        StreamBridgeUploadMode.Disabled
+        NuvioUploadMode.Disabled
     },
     streamInactivityTimeoutMilliseconds = 0,
 )

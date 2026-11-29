@@ -1,9 +1,9 @@
 package com.nuvio.app.features.p2p
 
 import com.nuvio.app.features.player.desktop.DesktopHostOs
-import com.nuvio.engine.StreamBridgeEngineRuntime
-import com.nuvio.engine.StreamBridgeTorrentProfile
-import com.nuvio.engine.StreamBridgeUploadMode
+import com.nuvio.engine.NuvioEngineRuntime
+import com.nuvio.engine.NuvioTorrentProfile
+import com.nuvio.engine.NuvioUploadMode
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -31,11 +31,11 @@ class DesktopEngineTest {
         )
 
         assertEquals(0, uploading.streamInactivityTimeoutMilliseconds)
-        assertEquals(StreamBridgeUploadMode.Unlimited, uploading.uploadMode)
-        assertEquals(StreamBridgeTorrentProfile.Fast, uploading.torrentProfile)
+        assertEquals(NuvioUploadMode.Unlimited, uploading.uploadMode)
+        assertEquals(NuvioTorrentProfile.Fast, uploading.torrentProfile)
         assertEquals(P2pCacheSize.GB_5.bytes, uploading.diskCacheCapacityBytes)
-        assertEquals(StreamBridgeUploadMode.Disabled, downloadOnly.uploadMode)
-        assertEquals(StreamBridgeTorrentProfile.Soft, downloadOnly.torrentProfile)
+        assertEquals(NuvioUploadMode.Disabled, downloadOnly.uploadMode)
+        assertEquals(NuvioTorrentProfile.Soft, downloadOnly.torrentProfile)
         assertEquals(0L, downloadOnly.diskCacheCapacityBytes)
     }
 
@@ -73,7 +73,7 @@ class DesktopEngineTest {
 
     @Test
     fun bundledLibraryLoadsAndCreatesEngine() {
-        val runtime = StreamBridgeEngineRuntime.load(DesktopEngineLibrary.resolve())
+        val runtime = NuvioEngineRuntime.load(DesktopEngineLibrary.resolve())
         assertEquals("0.1.6", runtime.version)
 
         val root = Files.createTempDirectory("nuvio-engine-desktop-").toFile()

@@ -1,7 +1,7 @@
 package com.nuvio.app.features.p2p
 
-import com.nuvio.engine.StreamBridgeUploadMode
-import com.nuvio.engine.StreamBridgeTorrentProfile
+import com.nuvio.engine.NuvioUploadMode
+import com.nuvio.engine.NuvioTorrentProfile
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -32,12 +32,12 @@ class P2pStreamingEngineAndroidTest {
         )
 
         assertEquals(0, uploading.streamInactivityTimeoutMilliseconds)
-        assertEquals(StreamBridgeUploadMode.Unlimited, uploading.uploadMode)
-        assertEquals(StreamBridgeTorrentProfile.Fast, uploading.torrentProfile)
+        assertEquals(NuvioUploadMode.Unlimited, uploading.uploadMode)
+        assertEquals(NuvioTorrentProfile.Fast, uploading.torrentProfile)
         assertEquals(P2pCacheSize.GB_5.bytes, uploading.diskCacheCapacityBytes)
         assertEquals(0, downloadOnly.streamInactivityTimeoutMilliseconds)
-        assertEquals(StreamBridgeUploadMode.Disabled, downloadOnly.uploadMode)
-        assertEquals(StreamBridgeTorrentProfile.Soft, downloadOnly.torrentProfile)
+        assertEquals(NuvioUploadMode.Disabled, downloadOnly.uploadMode)
+        assertEquals(NuvioTorrentProfile.Soft, downloadOnly.torrentProfile)
         assertEquals(0L, downloadOnly.diskCacheCapacityBytes)
     }
 

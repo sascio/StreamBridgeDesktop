@@ -1,0 +1,250 @@
+name: Desktop Build Verification
+
+# Compiles and packages the desktop app for real, then checks that the result
+# actually starts up and presents StreamBridge branding.
+#
+# This exists because the port was authored without a JDK or artifact-repository
+# access, so `desktop-release.yml` was the only place a compiler ever ran and its
+# failures were not visible per change. This workflow is the fast feedback loop:
+# it needs no repository secrets, and in `smoke` mode it builds the Linux app
+# bundle, launches it headlessly under Xvfb and inspects the window.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "compile = compile all desktop targets; smoke = compile + launch headless"
+        type: choice
+        options: [compile, smoke]
+        default: compile
+      target:
+        description: Platform(s) to build
+        type: choice
+        options: [linux, windows, macos, all]
+        default: linux
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-verify-${{ github.ref }}-${{ inputs.target }}
+  cancel-in-progress: true
+
+env:
+  GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx6g"
+
+jobs:
+  linux:
+    name: Linux x86_64
+    if: inputs.target == 'linux' || inputs.target == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Audit the rebrand invariants
+        run: python3 scripts/rebrand/apply_rebrand.py audit
+
+      - name: Verify every resource reference resolves
+        run: python3 scripts/rebrand/verify_resources.py
+
+      - name: Install Linux build dependencies
+        run: bash ./scripts/linux/install-desktop-build-dependencies.sh
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Compile desktop targets
+        run: |
+          ./gradlew \
+            :composeApp:compileKotlinDesktop \
+            :composeApp:compileTestKotlinDesktop \
+            --no-configuration-cache --no-daemon --stacktrace
+
+      - name: Build the Linux app bundle
+        run: |
+          ./gradlew \
+            :composeApp:createReleaseDistributable \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache --no-daemon --stacktrace
+
+      - name: Check the bundle is the StreamBridge build
+        run: |
+          set -euo pipefail
+          app_root="composeApp/build/compose/binaries/main-release/app/StreamBridge"
+          test -d "$app_root" || { echo "missing app bundle at $app_root" >&2; find composeApp/build/compose -maxdepth 6 >&2; exit 1; }
+          test -x "$app_root/bin/StreamBridge" || { echo "missing launcher $app_root/bin/StreamBridge" >&2; ls -la "$app_root/bin" >&2; exit 1; }
+          echo "bundle contents:"; ls "$app_root"
+          if grep -rIl "Nuvio" "$app_root/lib/app" 2>/dev/null | head -5; then
+            echo "note: upstream attribution strings are expected in resources; see NOTICE" >&2
+          fi
+
+      - name: Upload the Linux bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-linux-bundle
+          path: composeApp/build/compose/binaries/main-release/app/StreamBridge
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Launch the app headlessly and capture the window
+        if: inputs.mode == 'smoke'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool
+          app_root="composeApp/build/compose/binaries/main-release/app/StreamBridge"
+          mkdir -p smoke
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1440x900x24 >smoke/xvfb.log 2>&1 &
+          sleep 2
+          # The app writes its own log; give it time to finish first paint.
+          "$app_root/bin/StreamBridge" >smoke/app-stdout.log 2>smoke/app-stderr.log &
+          app_pid=$!
+          for _ in $(seq 1 60); do
+            sleep 2
+            if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
+            if xdotool search --name "StreamBridge" >/dev/null 2>&1; then break; fi
+          done
+          echo "--- windows seen by X ---"
+          xdotool search --name "." getwindowname %@ 2>/dev/null | head -30 || true
+          import -window root smoke/window.png || true
+          echo "--- app stdout (tail) ---"; tail -50 smoke/app-stdout.log || true
+          echo "--- app stderr (tail) ---"; tail -100 smoke/app-stderr.log || true
+          alive=no
+          if kill -0 "$app_pid" 2>/dev/null; then alive=yes; fi
+          echo "process alive after 120s: $alive"
+          title_ok=no
+          if xdotool search --name "StreamBridge" >/dev/null 2>&1; then title_ok=yes; fi
+          echo "window titled StreamBridge: $title_ok"
+          kill "$app_pid" 2>/dev/null || true
+          echo "alive=$alive title=$title_ok" > smoke/result.txt
+          cat smoke/result.txt
+
+      - name: Upload headless smoke evidence
+        if: inputs.mode == 'smoke'
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-linux-smoke
+          path: smoke/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Fail if the app did not start
+        if: inputs.mode == 'smoke'
+        run: |
+          set -euo pipefail
+          . <(tr ' ' '\n' < smoke/result.txt)
+          if [[ "${alive}" != "yes" ]]; then
+            echo "The app exited during the smoke run; see app-stderr.log in the artifact." >&2
+            exit 1
+          fi
+          if [[ "${title}" != "yes" ]]; then
+            echo "No window titled 'StreamBridge' appeared; see window.png in the artifact." >&2
+            exit 1
+          fi
+
+  windows:
+    name: Windows x64
+    if: inputs.target == 'windows' || inputs.target == 'all'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Audit the rebrand invariants
+        shell: bash
+        run: python3 scripts/rebrand/apply_rebrand.py audit
+
+      - name: Fetch the Windows libmpv runtime
+        shell: bash
+        run: |
+          git lfs install
+          git lfs pull --include="composeApp/src/desktopMain/native/windows/runtime/**" --exclude=""
+          size=$(wc -c < composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll)
+          echo "libmpv-2.dll: ${size} bytes"
+          if (( size < 1000000 )); then
+            echo "libmpv-2.dll was not materialized from Git LFS." >&2
+            exit 1
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Compile desktop targets
+        run: ./gradlew :composeApp:compileKotlinDesktop :composeApp:compileTestKotlinDesktop --no-configuration-cache --no-daemon --stacktrace
+
+      - name: Build the MSI
+        run: ./gradlew :composeApp:packageReleaseMsi -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --stacktrace
+
+      - name: Upload the MSI
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-windows-msi
+          path: composeApp/build/compose/release-msis/StreamBridge-*.msi
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS arm64
+    if: inputs.target == 'macos' || inputs.target == 'all'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Audit the rebrand invariants
+        run: python3 scripts/rebrand/apply_rebrand.py audit
+
+      - name: Fetch the macOS libmpv runtime
+        run: |
+          git lfs install
+          git lfs pull --include="composeApp/src/desktopMain/native/macos/runtime/**" --exclude=""
+          find composeApp/src/desktopMain/native/macos/runtime -name "*.dylib" | wc -l
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+          architecture: aarch64
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Compile desktop targets
+        run: ./gradlew :composeApp:compileKotlinDesktop :composeApp:compileTestKotlinDesktop --no-configuration-cache --no-daemon --stacktrace
+
+      - name: Build the app bundle
+        run: ./gradlew :composeApp:createReleaseDistributable -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --stacktrace
+
+      - name: Check the bundle identity
+        run: |
+          set -euo pipefail
+          app="composeApp/build/compose/binaries/main-release/app/StreamBridge.app"
+          test -d "$app" || { echo "missing $app" >&2; find composeApp/build/compose -maxdepth 6 >&2; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleName" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes" "$app/Contents/Info.plist"
+
+      - name: Upload the app bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-macos-bundle
+          path: composeApp/build/compose/binaries/main-release/app/StreamBridge.app
+          if-no-files-found: error
+          retention-days: 7

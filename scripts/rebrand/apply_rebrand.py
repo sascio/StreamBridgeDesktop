@@ -98,6 +98,35 @@ PRESERVED_TOKENS: list[tuple[str, str]] = [
     ("NOTICE", "github.com/NuvioMedia/NuvioDesktop"),
 ]
 
+# Types that live in vendored, prebuilt binaries and therefore cannot be
+# renamed: the Kotlin source must keep importing the upstream names or the app
+# will not link. `audit` fails if one of these drifts to a rebranded name.
+BINARY_CONTRACT_IMPORTS: list[tuple[str, str]] = [
+    # media3 fork shipped as lib-common-release.aar (androidx.media3.common)
+    ("composeApp/src/androidMain/kotlin/com/nuvio/app/features/player/StreamBridgeExoPlayerPerformanceHelper.kt",
+     "import androidx.media3.common.NuvioEngineConfig"),
+    # native P2P engine: lib-nuvio-engine-android-0.1.6.aar
+    ("composeApp/src/androidMain/kotlin/com/nuvio/app/features/p2p/P2pStreamingEngine.android.kt",
+     "import com.nuvio.engine.NuvioEngine"),
+    ("composeApp/src/androidMain/kotlin/com/nuvio/app/features/p2p/P2pStreamingEngine.android.kt",
+     "import com.nuvio.engine.NuvioEngineConfig"),
+    ("composeApp/src/androidMain/kotlin/com/nuvio/app/features/p2p/P2pStreamingEngine.android.kt",
+     "import com.nuvio.engine.NuvioTorrentProfile"),
+    ("composeApp/src/androidMain/kotlin/com/nuvio/app/features/p2p/P2pStreamingEngine.android.kt",
+     "import com.nuvio.engine.NuvioUploadMode"),
+    # native P2P engine: nuvio-engine-jvm-0.1.6.jar
+    ("composeApp/src/desktopMain/kotlin/com/nuvio/app/features/p2p/DesktopEngineConfig.kt",
+     "import com.nuvio.engine.NuvioEngineConfig"),
+    ("composeApp/src/desktopMain/kotlin/com/nuvio/app/features/p2p/P2pStreamingEngine.desktop.kt",
+     "import com.nuvio.engine.NuvioEngineRuntime"),
+    # the iOS app-icon bridge is compiled from iosApp/iosApp/AppIconBridge.m
+    ("iosApp/iosApp/AppIconBridge.m", "bool StreamBridgeSupportsAlternateAppIcons(void)"),
+    ("composeApp/src/nativeInterop/cinterop/AppIconBridge.h", "bool StreamBridgeSupportsAlternateAppIcons(void)"),
+    # the desktop player bridge exports JNI symbols under the Kotlin package path
+    ("composeApp/src/desktopMain/native/linux/player_bridge.cpp",
+     "Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_"),
+]
+
 # Identity that must exist for the port to be intact.
 REQUIRED_FILES = [
     "NOTICE",
@@ -351,6 +380,13 @@ def audit() -> int:
         elif token not in path.read_text():
             problems.append(f"{relative}: protected token lost -> {token!r}")
 
+    for relative, token in BINARY_CONTRACT_IMPORTS:
+        path = ROOT / relative
+        if not path.is_file():
+            problems.append(f"missing file {relative}")
+        elif token not in path.read_text():
+            problems.append(f"{relative}: binary-contract symbol lost -> {token!r}")
+
     for relative in REQUIRED_FILES:
         if not (ROOT / relative).is_file():
             problems.append(f"missing required file {relative}")
@@ -394,6 +430,7 @@ def audit() -> int:
         return 1
 
     print(f"Rebrand audit passed: {len(PRESERVED_TOKENS)} protected tokens, "
+          f"{len(BINARY_CONTRACT_IMPORTS)} binary-contract symbols, "
           f"{len(REQUIRED_FILES)} required files, "
           f"{len(SCHEME_REGISTRATIONS)} scheme registrations, "
           f"{len(BRAND_COPY)} brand-copy anchors, 0 visible upstream names.")

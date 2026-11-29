@@ -4,7 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.util.Log
-import androidx.media3.common.StreamBridgeEngineConfig
+import androidx.media3.common.NuvioEngineConfig
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.upstream.DefaultAllocator
@@ -29,9 +29,9 @@ internal object StreamBridgeExoPlayerPerformanceHelper {
             val active = value && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             field = active
             if (active) {
-                StreamBridgeEngineConfig.set(StreamBridgeEngineConfig.nuvioMode())
+                NuvioEngineConfig.set(NuvioEngineConfig.nuvioMode())
             } else {
-                StreamBridgeEngineConfig.set(StreamBridgeEngineConfig.stockMode())
+                NuvioEngineConfig.set(NuvioEngineConfig.stockMode())
             }
         }
 

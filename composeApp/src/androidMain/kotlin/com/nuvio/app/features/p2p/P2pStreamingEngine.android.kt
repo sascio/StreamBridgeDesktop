@@ -4,12 +4,12 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.nuvio.app.core.i18n.localizedP2pUnknownTorrentError
-import com.nuvio.engine.StreamBridgeEngine
-import com.nuvio.engine.StreamBridgeEngineConfig
-import com.nuvio.engine.StreamBridgeEventType
-import com.nuvio.engine.StreamBridgeStream
-import com.nuvio.engine.StreamBridgeTorrentProfile
-import com.nuvio.engine.StreamBridgeUploadMode
+import com.nuvio.engine.NuvioEngine
+import com.nuvio.engine.NuvioEngineConfig
+import com.nuvio.engine.NuvioEventType
+import com.nuvio.engine.NuvioStream
+import com.nuvio.engine.NuvioTorrentProfile
+import com.nuvio.engine.NuvioUploadMode
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -41,19 +41,19 @@ internal fun buildStreamBridgeEngineConfig(
     uploadEnabled: Boolean,
     torrentProfile: P2pTorrentProfile,
     diskCacheCapacityBytes: Long,
-): StreamBridgeEngineConfig = StreamBridgeEngineConfig(
+): NuvioEngineConfig = NuvioEngineConfig(
     dataDirectory = stateDirectory,
     cacheDirectory = cacheDirectory,
     diskCacheCapacityBytes = diskCacheCapacityBytes,
     torrentProfile = when (torrentProfile) {
-        P2pTorrentProfile.SOFT -> StreamBridgeTorrentProfile.Soft
-        P2pTorrentProfile.BALANCED -> StreamBridgeTorrentProfile.Balanced
-        P2pTorrentProfile.FAST -> StreamBridgeTorrentProfile.Fast
+        P2pTorrentProfile.SOFT -> NuvioTorrentProfile.Soft
+        P2pTorrentProfile.BALANCED -> NuvioTorrentProfile.Balanced
+        P2pTorrentProfile.FAST -> NuvioTorrentProfile.Fast
     },
     uploadMode = if (uploadEnabled) {
-        StreamBridgeUploadMode.Unlimited
+        NuvioUploadMode.Unlimited
     } else {
-        StreamBridgeUploadMode.Disabled
+        NuvioUploadMode.Disabled
     },
     streamInactivityTimeoutMilliseconds = 0,
 )
@@ -113,7 +113,7 @@ actual object P2pStreamingEngine {
     )
 
     private data class DetachedStream(
-        val engine: StreamBridgeEngine?,
+        val engine: NuvioEngine?,
         val streamId: String?,
     )
 
@@ -135,7 +135,7 @@ actual object P2pStreamingEngine {
     private var currentStreamId: String? = null
     private var appContext: Context? = null
     @Volatile
-    private var engine: StreamBridgeEngine? = null
+    private var engine: NuvioEngine? = null
     private var engineConfigurationKey: EngineConfigurationKey? = null
     private val knownTorrentIds = mutableSetOf<String>()
     private var diagnosticRequestSequence = 0L
@@ -188,9 +188,9 @@ actual object P2pStreamingEngine {
         logPhase(requestSequence, startedAtMs, phase.get())
         val generation = beginStreamGeneration()
 
-        var activeEngine: StreamBridgeEngine? = null
+        var activeEngine: NuvioEngine? = null
         var payloadDownloadBaseline = 0L
-        var preparedStream: StreamBridgeStream? = null
+        var preparedStream: NuvioStream? = null
         var attached = false
         var startupStatsJob: Job? = null
         return try {
@@ -422,8 +422,8 @@ actual object P2pStreamingEngine {
 
     private suspend fun cleanupFailedStart(
         generation: Long,
-        activeEngine: StreamBridgeEngine?,
-        preparedStream: StreamBridgeStream?,
+        activeEngine: NuvioEngine?,
+        preparedStream: NuvioStream?,
         attached: Boolean,
         terminalState: P2pStreamingState,
     ) {
@@ -437,7 +437,7 @@ actual object P2pStreamingEngine {
         }
     }
 
-    private suspend fun stopPreparedStream(activeEngine: StreamBridgeEngine?, streamId: String) {
+    private suspend fun stopPreparedStream(activeEngine: NuvioEngine?, streamId: String) {
         try {
             activeEngine?.stopStream(streamId)
         } catch (cancellation: CancellationException) {
@@ -447,7 +447,7 @@ actual object P2pStreamingEngine {
         }
     }
 
-    private suspend fun ensureEngine(): StreamBridgeEngine {
+    private suspend fun ensureEngine(): NuvioEngine {
         val startedAtMs = SystemClock.elapsedRealtime()
         P2pSettingsRepository.ensureLoaded()
         val settings = P2pSettingsRepository.uiState.value
@@ -480,7 +480,7 @@ actual object P2pStreamingEngine {
             "Could not create the StreamBridge Engine cache directory"
         }
         migrateNestedPayloadDirectory(cacheDirectory)
-        return StreamBridgeEngine.create(
+        return NuvioEngine.create(
             buildStreamBridgeEngineConfig(
                 stateDirectory = stateDirectory,
                 cacheDirectory = cacheDirectory,
@@ -494,17 +494,17 @@ actual object P2pStreamingEngine {
             observeEngineEvents(created)
             Log.i(
                 TAG,
-                "Using StreamBridge Engine ${StreamBridgeEngine.version} (${StreamBridgeEngine.protocolBackendVersion})"
+                "Using StreamBridge Engine ${NuvioEngine.version} (${NuvioEngine.protocolBackendVersion})"
             )
             Log.i(
                 DIAGNOSTIC_TAG,
                 "engine create complete configuration=$configurationKey elapsedMs=${elapsedSince(startedAtMs)} " +
-                    "version=${StreamBridgeEngine.version} backend=${StreamBridgeEngine.protocolBackendVersion}",
+                    "version=${NuvioEngine.version} backend=${NuvioEngine.protocolBackendVersion}",
             )
         }
     }
 
-    private suspend fun closeEngine(target: StreamBridgeEngine?) {
+    private suspend fun closeEngine(target: NuvioEngine?) {
         if (target == null) return
         val startedAtMs = SystemClock.elapsedRealtime()
         Log.i(DIAGNOSTIC_TAG, "engine shutdown begin active=${engine === target}")
@@ -528,7 +528,7 @@ actual object P2pStreamingEngine {
         )
     }
 
-    private fun observeEngineEvents(activeEngine: StreamBridgeEngine) {
+    private fun observeEngineEvents(activeEngine: NuvioEngine) {
         engineEventsJob?.cancel()
         engineEventsJob = scope.launch {
             launch {
@@ -548,7 +548,7 @@ actual object P2pStreamingEngine {
                 )
                 if (engine !== activeEngine) return@collect
                 when (event.type) {
-                    StreamBridgeEventType.TorrentError -> {
+                    NuvioEventType.TorrentError -> {
                         val fallbackMessage = localizedP2pUnknownTorrentError()
                         synchronized(lifecycleLock) {
                             if (engine !== activeEngine) return@synchronized
@@ -565,7 +565,7 @@ actual object P2pStreamingEngine {
                             _state.value = terminalError
                         }
                     }
-                    StreamBridgeEventType.StreamStopped -> {
+                    NuvioEventType.StreamStopped -> {
                         if (event.requestId != 0L) return@collect
                         val fallbackMessage = localizedP2pUnknownTorrentError()
                         synchronized(lifecycleLock) {
@@ -592,8 +592,8 @@ actual object P2pStreamingEngine {
     }
 
     private fun startStatsPolling(
-        activeEngine: StreamBridgeEngine,
-        stream: StreamBridgeStream,
+        activeEngine: NuvioEngine,
+        stream: NuvioStream,
         generation: Long,
         requestSequence: Long,
         startedAtMs: Long,
@@ -696,7 +696,7 @@ actual object P2pStreamingEngine {
     }
 
     private fun startStartupStatsPolling(
-        activeEngine: StreamBridgeEngine,
+        activeEngine: NuvioEngine,
         generation: Long,
         phase: AtomicReference<String>,
         requestSequence: Long,

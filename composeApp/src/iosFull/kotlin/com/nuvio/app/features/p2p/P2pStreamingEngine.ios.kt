@@ -327,8 +327,8 @@ actual object P2pStreamingEngine {
         engine?.takeIf { engineConfigurationKey == configuration }?.let { return it }
         closeEngine()
 
-        val stateDirectory = "${NSHomeDirectory()}/Library/Application Support/StreamBridgeEngine/state"
-        val cacheDirectory = "${NSHomeDirectory()}/Library/Caches/StreamBridgeEngine"
+        val stateDirectory = "${NSHomeDirectory()}/Library/Application Support/NuvioEngine/state"
+        val cacheDirectory = "${NSHomeDirectory()}/Library/Caches/NuvioEngine"
         createDirectory(stateDirectory)
         createDirectory(cacheDirectory)
         migrateNestedPayloadDirectory(cacheDirectory)

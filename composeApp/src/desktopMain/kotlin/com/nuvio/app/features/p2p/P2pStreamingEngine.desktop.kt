@@ -3,12 +3,12 @@ package com.nuvio.app.features.p2p
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.i18n.localizedP2pUnknownTorrentError
 import com.nuvio.app.core.storage.DesktopStorage
-import com.nuvio.engine.StreamBridgeEngine
-import com.nuvio.engine.StreamBridgeEngineRuntime
-import com.nuvio.engine.StreamBridgeEngineStats
-import com.nuvio.engine.StreamBridgeEventType
-import com.nuvio.engine.StreamBridgeStream
-import com.nuvio.engine.StreamBridgeStreamStats
+import com.nuvio.engine.NuvioEngine
+import com.nuvio.engine.NuvioEngineRuntime
+import com.nuvio.engine.NuvioEngineStats
+import com.nuvio.engine.NuvioEventType
+import com.nuvio.engine.NuvioStream
+import com.nuvio.engine.NuvioStreamStats
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -40,7 +40,7 @@ actual object P2pStreamingEngine {
     )
 
     private data class DetachedStream(
-        val engine: StreamBridgeEngine?,
+        val engine: NuvioEngine?,
         val streamId: String?,
     )
 
@@ -54,8 +54,8 @@ actual object P2pStreamingEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleLock = Any()
     private val startMutex = Mutex()
-    private val runtime: StreamBridgeEngineRuntime by lazy {
-        StreamBridgeEngineRuntime.load(DesktopEngineLibrary.resolve())
+    private val runtime: NuvioEngineRuntime by lazy {
+        NuvioEngineRuntime.load(DesktopEngineLibrary.resolve())
     }
     private var statsJob: Job? = null
     private var cleanupJob: Job? = null
@@ -66,7 +66,7 @@ actual object P2pStreamingEngine {
     @Volatile
     private var currentStreamId: String? = null
     @Volatile
-    private var engine: StreamBridgeEngine? = null
+    private var engine: NuvioEngine? = null
     private var engineConfigurationKey: EngineConfigurationKey? = null
     private val knownTorrentIds = mutableSetOf<String>()
 
@@ -124,8 +124,8 @@ actual object P2pStreamingEngine {
         stopStreamNow(shutdownEngine = false)
         val generation = beginStreamGeneration()
 
-        var activeEngine: StreamBridgeEngine? = null
-        var preparedStream: StreamBridgeStream? = null
+        var activeEngine: NuvioEngine? = null
+        var preparedStream: NuvioStream? = null
         var attached = false
         var startupStatsJob: Job? = null
         return try {
@@ -269,8 +269,8 @@ actual object P2pStreamingEngine {
 
     private suspend fun cleanupFailedStart(
         generation: Long,
-        activeEngine: StreamBridgeEngine?,
-        preparedStream: StreamBridgeStream?,
+        activeEngine: NuvioEngine?,
+        preparedStream: NuvioStream?,
         attached: Boolean,
         terminalState: P2pStreamingState,
     ) {
@@ -284,7 +284,7 @@ actual object P2pStreamingEngine {
         }
     }
 
-    private suspend fun stopPreparedStream(activeEngine: StreamBridgeEngine?, streamId: String) {
+    private suspend fun stopPreparedStream(activeEngine: NuvioEngine?, streamId: String) {
         try {
             activeEngine?.stopStream(streamId)
         } catch (cancellation: CancellationException) {
@@ -294,7 +294,7 @@ actual object P2pStreamingEngine {
         }
     }
 
-    private suspend fun ensureEngine(): StreamBridgeEngine {
+    private suspend fun ensureEngine(): NuvioEngine {
         P2pSettingsRepository.ensureLoaded()
         val settings = P2pSettingsRepository.uiState.value
         val configurationKey = EngineConfigurationKey(
@@ -333,7 +333,7 @@ actual object P2pStreamingEngine {
         }
     }
 
-    private suspend fun closeEngine(target: StreamBridgeEngine?) {
+    private suspend fun closeEngine(target: NuvioEngine?) {
         if (target == null) return
         if (engine === target) {
             engineEventsJob?.cancel()
@@ -358,7 +358,7 @@ actual object P2pStreamingEngine {
         }
     }
 
-    private fun observeEngineEvents(activeEngine: StreamBridgeEngine) {
+    private fun observeEngineEvents(activeEngine: NuvioEngine) {
         engineEventsJob?.cancel()
         engineEventsJob = scope.launch {
             launch {
@@ -375,7 +375,7 @@ actual object P2pStreamingEngine {
                 }
                 if (engine !== activeEngine) return@collect
                 when (event.type) {
-                    StreamBridgeEventType.TorrentError -> synchronized(lifecycleLock) {
+                    NuvioEventType.TorrentError -> synchronized(lifecycleLock) {
                         if (engine !== activeEngine) return@synchronized
                         val error = unexpectedTorrentError(
                             requestId = event.requestId,
@@ -389,7 +389,7 @@ actual object P2pStreamingEngine {
                         statsJob = null
                         _state.value = error
                     }
-                    StreamBridgeEventType.StreamStopped -> synchronized(lifecycleLock) {
+                    NuvioEventType.StreamStopped -> synchronized(lifecycleLock) {
                         if (engine !== activeEngine) return@synchronized
                         val error = unexpectedStreamStopError(
                             requestId = event.requestId,
@@ -412,8 +412,8 @@ actual object P2pStreamingEngine {
     }
 
     private fun startStatsPolling(
-        activeEngine: StreamBridgeEngine,
-        stream: StreamBridgeStream,
+        activeEngine: NuvioEngine,
+        stream: NuvioStream,
         generation: Long,
         payloadDownloadBaseline: Long,
     ) {
@@ -461,7 +461,7 @@ actual object P2pStreamingEngine {
     }
 
     private fun startStartupStatsPolling(
-        activeEngine: StreamBridgeEngine,
+        activeEngine: NuvioEngine,
         generation: Long,
         phase: AtomicReference<String>,
     ): Job = scope.launch {
@@ -555,7 +555,7 @@ actual object P2pStreamingEngine {
     private fun diagnosticMessage(value: String?): String =
         value?.replace('\n', ' ')?.replace('\r', ' ')?.take(160) ?: "none"
 
-    private fun StreamBridgeEngineStats.diagnosticSummary(): String =
+    private fun NuvioEngineStats.diagnosticSummary(): String =
         "http=$activeHttpRequests pendingReads=$pendingPieceReads " +
             "peers=$connectedPeers seeds=$connectedSeeds known=$knownPeers " +
             "downloading=$downloadingPeers downBps=$downloadRateBytesPerSecond " +
@@ -563,7 +563,7 @@ actual object P2pStreamingEngine {
             "activeTorrents=$activeTorrents activeStreams=$activeStreams " +
             "diskUsed=$diskCacheUsedBytes diskProtected=$diskCacheProtectedBytes"
 
-    private fun StreamBridgeStreamStats?.diagnosticSummary(): String =
+    private fun NuvioStreamStats?.diagnosticSummary(): String =
         if (this == null) {
             "route=none"
         } else {
