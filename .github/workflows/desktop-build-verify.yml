@@ -224,6 +224,21 @@ jobs:
         shell: bash
         run: ${{ steps.python.outputs.cmd }} scripts/rebrand/apply_rebrand.py audit
 
+      - name: Install the WebView2 SDK
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 `
+            -Version 1.0.4078.44 `
+            -OutputDirectory "$env:RUNNER_TEMP\nuget" `
+            -DirectDownload `
+            -NonInteractive `
+            -NoCache
+          $root = Join-Path $env:RUNNER_TEMP "nuget\Microsoft.Web.WebView2.1.0.4078.44"
+          if (-not (Test-Path (Join-Path $root "build\native\x64\WebView2Loader.dll.lib"))) {
+            throw "WebView2Loader.dll.lib was not found under $root"
+          }
+          "WEBVIEW2_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Fetch the Windows libmpv runtime
         shell: bash
         run: |
@@ -246,6 +261,17 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
+
+      - name: Compile the Windows player bridge
+        if: env.WINDOWS_RUNTIME_MISSING != ''
+        shell: pwsh
+        run: |
+          # :desktopJar is what compiles player_bridge.cpp with MSVC. It is attempted
+          # even without the libmpv payload so the C++ side is still verified; any
+          # compile or link error is real and must fail the job.
+          & .\gradlew.bat :composeApp:desktopJar `
+            "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
+            --no-configuration-cache --no-daemon --stacktrace
 
       - name: Compile desktop targets
         shell: bash
@@ -351,6 +377,7 @@ jobs:
         run: ./gradlew :composeApp:createReleaseDistributable -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --stacktrace
 
       - name: Check the bundle identity
+        if: env.MACOS_RUNTIME_MISSING == ''
         run: |
           set -euo pipefail
           app="composeApp/build/compose/binaries/main-release/app/StreamBridge.app"
