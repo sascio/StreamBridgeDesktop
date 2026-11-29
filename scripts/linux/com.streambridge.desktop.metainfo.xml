@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.streambridge.desktop</id>
+  <name>StreamBridge</name>
+  <summary>Discover movies and shows, save favourites and watch from your own library</summary>
+  <icon type="stock">com.streambridge.desktop</icon>
+  <developer id="io.github.sascio">
+    <name>StreamBridge</name>
+  </developer>
+  <developer_name>StreamBridge</developer_name>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <launchable type="desktop-id">com.streambridge.desktop.desktop</launchable>
+  <categories>
+    <category>AudioVideo</category>
+  </categories>
+  <url type="homepage">https://github.com/sascio/StreamBridgeDesktop</url>
+  <url type="bugtracker">https://github.com/sascio/StreamBridgeDesktop/issues</url>
+  <releases>
+    <release version="0.1.39-alpha" date="2026-11-29" />
+  </releases>
+  <description>
+    <p>Discover movies and shows, save favourites and watch from your own library</p>
+    <p>StreamBridge is a modern media organiser for movies and TV shows. Your Media, Your Way.</p>
+    <p>Discover titles, build your own library, track progress, and keep watch history in sync with Trakt in a clean interface designed for large screens.</p>
+  </description>
+</component>

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.StreamBridge" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/streambridge_background</item>
+    </style>
+
+    <style name="Theme.StreamBridge.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/streambridge_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo</item>
+        <item name="postSplashScreenTheme">@style/Theme.StreamBridge</item>
+    </style>
+
+    <style name="Theme.StreamBridge.Splash.ArcticBlue" parent="@style/Theme.StreamBridge.Splash">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo_arctic_blue</item>
+    </style>
+
+    <style name="Theme.StreamBridge.Splash.Emerald" parent="@style/Theme.StreamBridge.Splash">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo_emerald</item>
+    </style>
+
+    <style name="Theme.StreamBridge.Splash.RoseGold" parent="@style/Theme.StreamBridge.Splash">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo_rose_gold</item>
+    </style>
+
+    <style name="Theme.StreamBridge.Splash.Copper" parent="@style/Theme.StreamBridge.Splash">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo_copper</item>
+    </style>
+
+    <style name="Theme.StreamBridge.Splash.Graphite" parent="@style/Theme.StreamBridge.Splash">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo_graphite</item>
+    </style>
+</resources>

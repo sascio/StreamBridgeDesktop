@@ -1,0 +1,575 @@
+name: Desktop Build Verification
+
+# Compiles and packages the desktop app for real, then checks that the result
+# actually starts up and presents StreamBridge branding.
+#
+# This exists because the port was authored without a JDK or artifact-repository
+# access, so `desktop-release.yml` was the only place a compiler ever ran and its
+# failures were not visible per change. This workflow is the fast feedback loop:
+# it needs no repository secrets, and in `smoke` mode it builds the Linux app
+# bundle, launches it headlessly under Xvfb and inspects the window.
+
+on:
+  # Keep the fast signal on the code that can actually break a build.
+  push:
+    branches: [main]
+    paths:
+      - 'composeApp/**'
+      - 'composeMediaPlayer/**'
+      - 'desktopSentry/**'
+      - 'scripts/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/desktop-build-verify.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'composeApp/**'
+      - 'composeMediaPlayer/**'
+      - 'desktopSentry/**'
+      - 'scripts/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/desktop-build-verify.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "compile = compile all desktop targets; smoke = compile + launch headless"
+        type: choice
+        options: [compile, smoke]
+        default: compile
+      target:
+        description: Platform(s) to build
+        type: choice
+        options: [linux, windows, macos, all]
+        default: linux
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-verify-${{ github.ref }}-${{ inputs.target || 'linux' }}
+  cancel-in-progress: true
+
+env:
+  GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx6g"
+
+jobs:
+  linux:
+    name: Linux x86_64
+    if: (inputs.target || 'linux') == 'linux' || (inputs.target || 'linux') == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Audit the rebrand invariants
+        run: python3 scripts/rebrand/apply_rebrand.py audit
+
+      - name: Verify every resource reference resolves
+        run: python3 scripts/rebrand/verify_resources.py
+
+      - name: Install Linux build dependencies
+        run: bash ./scripts/linux/install-desktop-build-dependencies.sh
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Compile desktop targets
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew \
+            :composeApp:compileKotlinDesktop \
+            :composeApp:compileTestKotlinDesktop \
+            --no-configuration-cache --no-daemon --stacktrace \
+            2>&1 | tee build-compile.log
+
+      - name: Report compile diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-compile.log
+
+      - name: Upload the compile log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-linux-compile-log
+          path: build-compile.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Build the Linux app bundle
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew \
+            :composeApp:createReleaseDistributable \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache --no-daemon --stacktrace \
+            2>&1 | tee build-bundle.log
+
+      - name: Report packaging diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-bundle.log
+
+      - name: Check the bundle is the StreamBridge build
+        run: |
+          set -euo pipefail
+          app_root="composeApp/build/compose/binaries/main-release/app/StreamBridge"
+          test -d "$app_root" || { echo "missing app bundle at $app_root" >&2; find composeApp/build/compose -maxdepth 6 >&2; exit 1; }
+          test -x "$app_root/bin/StreamBridge" || { echo "missing launcher $app_root/bin/StreamBridge" >&2; ls -la "$app_root/bin" >&2; exit 1; }
+          echo "bundle contents:"; ls "$app_root"
+          if grep -rIl "Nuvio" "$app_root/lib/app" 2>/dev/null | head -5; then
+            echo "note: upstream attribution strings are expected in resources; see NOTICE" >&2
+          fi
+
+      - name: Upload the Linux bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-linux-bundle
+          path: composeApp/build/compose/binaries/main-release/app/StreamBridge
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Launch the app headlessly and capture the window
+        if: (inputs.mode || 'compile') == 'smoke'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool ffmpeg
+          app_root="composeApp/build/compose/binaries/main-release/app/StreamBridge"
+          mkdir -p smoke
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1440x900x24 >smoke/xvfb.log 2>&1 &
+          xvfb_pid=$!
+          sleep 2
+
+          launch() {
+            local label="$1"; shift
+            set +e
+            "$@" >"smoke/app-$label.out.log" 2>"smoke/app-$label.err.log" &
+            app_pid=$!
+            set -e
+            for _ in $(seq 1 75); do
+              sleep 2
+              kill -0 "$app_pid" 2>/dev/null || break
+              xdotool search --name "StreamBridge" >/dev/null 2>&1 && break
+            done
+          }
+
+          # AWT creates several top-level windows (a 10x10 stub carrying the app name,
+          # focus proxies and the real content window). Pick the largest one.
+          find_main_window() {
+            main_id=""; main_area=0; main_name=""
+            : > smoke/windows.txt
+            for id in $(xdotool search --name "." 2>/dev/null || true); do
+              name="$(xdotool getwindowname "$id" 2>/dev/null || true)"
+              geo="$(xdotool getwindowgeometry "$id" 2>/dev/null | tr '\n' ' ' || true)"
+              printf '%s\t%s\t%s\n' "$id" "$name" "$geo" >> smoke/windows.txt
+              wh="$(xdotool getwindowgeometry --shell "$id" 2>/dev/null || true)"
+              w="$(sed -n 's/^WIDTH=//p' <<<"$wh")"
+              h="$(sed -n 's/^HEIGHT=//p' <<<"$wh")"
+              area=$(( ${w:-0} * ${h:-0} ))
+              if (( area > main_area )); then
+                main_area=$area; main_id="$id"; main_name="$name"
+              fi
+            done
+            printf '%s\n' "$main_id" > smoke/main-window-id.txt
+            printf '%s\n' "$main_name" > smoke/main-window-name.txt
+            echo "largest window: id=$main_id name=$main_name area=$main_area"
+          }
+
+          capture() {
+            local target="$1"
+            import -window root "$target.png" || true
+            if [[ -n "$main_id" ]]; then
+              import -window "$main_id" "${target}-window.png" 2>/dev/null || true
+            fi
+          }
+
+          # 1. Normal launch: the app window must appear, be a usable size, and paint.
+          launch shell "$app_root/bin/StreamBridge"
+          sleep 20
+          find_main_window
+          capture smoke/shell
+          alive=no; kill -0 "$app_pid" 2>/dev/null && alive=yes
+          title_ok=no; grep -q "StreamBridge" smoke/windows.txt && title_ok=yes
+
+          render="no"
+          if [[ -f smoke/shell-window.png ]]; then
+            read -r mean stddev <<<"$(identify -format "%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]" smoke/shell-window.png)"
+            echo "main window: $(identify -format '%wx%h' smoke/shell-window.png) mean=$mean stddev=$stddev"
+            if (( main_area > 200000 && ${stddev:-0} > 6 )); then render="yes"; fi
+          fi
+          echo "shell: alive=$alive title=$title_ok render=$render"
+
+          # 2. Navigation: the home screen must respond to real XTest input. There is no
+          #    window manager under bare Xvfb, so activation may fail; the click and the
+          #    un-targeted key events still reach whatever window holds focus.
+          nav="skipped"
+          nav_change="none"
+          if [[ "$alive" == "yes" && "$render" == "yes" && -n "$main_id" ]]; then
+            nav="no"
+            cp smoke/shell-window.png smoke/nav-before.png
+            xdotool windowactivate --sync "$main_id" 2>/dev/null ||
+              xdotool windowfocus --sync "$main_id" 2>/dev/null || true
+            xdotool mousemove 400 300 click 1 2>/dev/null || true
+            sleep 2
+            step=0
+            for key in Down Down Right Return Down Escape; do
+              step=$((step + 1))
+              xdotool key --clearmodifiers "$key" 2>/dev/null || true
+              sleep 2
+              import -window "$main_id" "smoke/nav-step-$step.png" 2>/dev/null || true
+            done
+            import -window "$main_id" smoke/nav-after.png 2>/dev/null || true
+            if [[ -f smoke/nav-after.png ]]; then
+              changed="$(compare -metric AE smoke/nav-before.png smoke/nav-after.png null: 2>&1 || true)"
+              echo "navigation pixel delta: $changed"
+              if [[ "$changed" =~ ^[0-9]+$ ]] && (( changed > 500 )); then nav="yes"; fi
+              for n in 1 2 3 4 5 6; do
+                f="smoke/nav-step-$n.png"
+                [[ -f "$f" ]] || continue
+                d="$(compare -metric AE smoke/nav-before.png "$f" null: 2>&1 || true)"
+                echo "step $n delta: $d"
+                if [[ "$d" =~ ^[0-9]+$ ]] && (( d > 500 )); then nav_change="step $n (delta $d)"; break; fi
+              done
+            fi
+          fi
+          echo "navigation: responded=$nav first_change=$nav_change"
+          kill "$app_pid" 2>/dev/null || true
+          wait "$app_pid" 2>/dev/null || true
+
+          # 3. Player launch: exercises libmpv and the GTK/WebKit controls overlay. A
+          #    generated clip keeps this independent of any external host.
+          player_alive="skipped"
+          player_window="skipped"
+          if command -v ffmpeg >/dev/null 2>&1; then
+            ffmpeg -hide_banner -loglevel error \
+              -f lavfi -i testsrc=size=640x360:rate=25 -f lavfi -i sine=frequency=440 \
+              -t 30 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac smoke/clip.mp4 || true
+          fi
+          if [[ -s smoke/clip.mp4 ]]; then
+            launch player "$app_root/bin/StreamBridge" "-Dnuvio.desktop.smokePlayerUrl=file://$PWD/smoke/clip.mp4"
+            sleep 25
+            player_alive=no; kill -0 "$app_pid" 2>/dev/null && player_alive=yes
+            find_main_window
+            capture smoke/player
+            player_window="$(cat smoke/main-window-name.txt)"
+            grep -iE "mpv|player_bridge|WebKit" smoke/app-player.err.log 2>/dev/null | head -40 > smoke/player-bridge.log || true
+            kill "$app_pid" 2>/dev/null || true
+            wait "$app_pid" 2>/dev/null || true
+          fi
+          echo "player: alive=$player_alive window=$player_window"
+
+          {
+            echo "alive=$alive"
+            echo "title=$title_ok"
+            echo "render=$render"
+            echo "nav=$nav"
+            echo "nav_first_change=$nav_change"
+            echo "player_alive=$player_alive"
+            echo "player_window=$player_window"
+          } > smoke/result.txt
+          cat smoke/result.txt
+          kill "$xvfb_pid" 2>/dev/null || true
+
+      - name: Publish smoke evidence to the job summary
+        if: always() && (inputs.mode || 'compile') == 'smoke'
+        run: |
+          {
+            echo "## Desktop smoke run"
+            echo
+            echo '```'
+            cat smoke/result.txt 2>/dev/null || echo "no result file"
+            echo '```'
+            echo "### Windows seen by X"
+            echo '```'
+            head -20 smoke/windows.txt 2>/dev/null || true
+            echo '```'
+            echo "### Application output (shell launch, tail)"
+            echo '```'
+            tail -40 smoke/app-shell.err.log smoke/app-shell.out.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # The step summary lives on the same blob storage as the job log, so the
+          # same evidence is also emitted as a check-run annotation, which the API
+          # serves directly.
+          emit() {
+            local line="$1"
+            line="${line//$'\r'/}"
+            line="${line:0:900}"
+            [[ -z "$line" ]] && line="<blank>"
+            echo "::notice title=smoke::${line}"
+          }
+          emit "result: $(tr '\n' ' ' < smoke/result.txt 2>/dev/null)"
+          emit "windows: $(tr '\t' ' ' < smoke/windows.txt 2>/dev/null | tr '\n' ' ' | cut -c1-600)"
+          if [[ -f smoke/shell-window.png ]]; then
+            emit "main window: $(cat smoke/main-window-name.txt 2>/dev/null) $(identify -format '%wx%h mean=%[fx:int(mean*255)] sd=%[fx:int(standard_deviation*255)]' smoke/shell-window.png)"
+            emit "dominant colours: $(convert smoke/shell-window.png -resize 160x -colors 6 -format %c histogram:info:- 2>/dev/null | tr -s ' ' | awk '{print $1, $3}' | head -6 | tr '\n' ' ')"
+          fi
+          # Coarse preview of the frame (check runs accept at most 50 annotations).
+          if [[ -f smoke/shell-window.png ]]; then
+            convert smoke/shell-window.png -resize 88x20! -colorspace gray -depth 8 gray:- 2>/dev/null |
+              od -An -v -tu1 -w88 |
+              awk 'BEGIN{ramp=" .:-=+*#%@"} {line=""; for(i=1;i<=NF;i++){idx=int($i/26)+1; if(idx>10)idx=10; line=line substr(ramp,idx,1)}; print line}' > smoke/ascii.txt || true
+            while IFS= read -r line; do emit "screen: $line"; done < smoke/ascii.txt
+          fi
+
+          # Failures surface at the head of a JVM stack trace, so report those lines.
+          emit "first stderr lines: $(head -12 smoke/app-shell.err.log 2>/dev/null | tr '\n' '|' | cut -c1-600)"
+          # Report each error's first frame plus the first line of its stack trace, so a
+          # log without the head of the exception is still identifiable.
+          for log in smoke/app-shell.err.log smoke/app-player.err.log; do
+            [[ -f "$log" ]] && grep -nE "^(Exception|Error|Caused by:|[A-Za-z0-9_.]*Exception|[A-Za-z0-9_.]*Error:)" "$log" | head -3 | while IFS=: read -r lineno text; do
+              emit "error in $(basename "$log"):${lineno} $text"
+              sed -n "$((lineno + 1)),$((lineno + 3))p" "$log" | grep -E "^\s+at " | head -2 | while IFS= read -r frame; do
+                emit "  frame: $frame"
+              done
+            done
+          done
+          while IFS= read -r line; do emit "app: $line"; done < <(tail -6 smoke/app-shell.out.log 2>/dev/null)
+
+      - name: Upload headless smoke evidence
+        if: (inputs.mode || 'compile') == 'smoke'
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-linux-smoke
+          path: smoke/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Fail if the app did not start
+        if: (inputs.mode || 'compile') == 'smoke'
+        run: |
+          set -euo pipefail
+          . <(tr ' ' '\n' < smoke/result.txt)
+          if [[ "${alive}" != "yes" ]]; then
+            echo "The app exited during the smoke run; see app-stderr.log in the artifact." >&2
+            exit 1
+          fi
+          if [[ "${title}" != "yes" ]]; then
+            echo "No window titled 'StreamBridge' appeared; see window.png in the artifact." >&2
+            exit 1
+          fi
+          if [[ "${render:-no}" != "yes" ]]; then
+            echo "The StreamBridge window was missing, undersized, or a flat frame; the UI did not paint." >&2
+            echo "See the window inventory printed above and the smoke artifact." >&2
+            exit 1
+          fi
+          if [[ "${nav:-no}" != "yes" ]]; then
+            echo "::warning title=Navigation smoke test::Keyboard input produced no visible change; see nav-before.png and nav-after.png"
+          fi
+          # Playback is reported, not enforced: the runner has no GPU and no audio
+          # device, so a failure here is evidence to inspect rather than a verdict.
+          if [[ "${player_alive:-no}" != "yes" ]]; then
+            echo "::warning title=Player smoke test::The smoke player did not stay up; see smoke/player.png and smoke/app-player.*.log"
+          fi
+
+  windows:
+    name: Windows x64
+    if: (inputs.target || 'linux') == 'windows' || (inputs.target || 'linux') == 'all'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Resolve a Python interpreter
+        id: python
+        shell: bash
+        run: |
+          for candidate in python3 python py; do
+            if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>/dev/null; then
+              echo "cmd=$candidate" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No Python 3.8+ interpreter found." >&2
+          exit 1
+
+      - name: Audit the rebrand invariants
+        shell: bash
+        run: ${{ steps.python.outputs.cmd }} scripts/rebrand/apply_rebrand.py audit
+
+      - name: Install the WebView2 SDK
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 `
+            -Version 1.0.4078.44 `
+            -OutputDirectory "$env:RUNNER_TEMP\nuget" `
+            -DirectDownload `
+            -NonInteractive `
+            -NoCache
+          $root = Join-Path $env:RUNNER_TEMP "nuget\Microsoft.Web.WebView2.1.0.4078.44"
+          if (-not (Test-Path (Join-Path $root "build\native\x64\WebView2Loader.dll.lib"))) {
+            throw "WebView2Loader.dll.lib was not found under $root"
+          }
+          "WEBVIEW2_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Fetch the Windows libmpv runtime
+        shell: bash
+        run: |
+          git lfs install
+          git lfs pull --include="composeApp/src/desktopMain/native/windows/runtime/**" --exclude="" || true
+          runtime=composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll
+          size=$(wc -c < "$runtime")
+          echo "libmpv-2.dll: ${size} bytes"
+          if (( size < 1000000 )); then
+            message="libmpv-2.dll is a $(head -c 40 "$runtime" | tr -d '\n') pointer: the Git LFS object has never been pushed to this repository. Packaging (which compiles the bridge against it) cannot be verified until it is uploaded; compiling Kotlin separately still can."
+            echo "::warning title=Windows runtime payload missing::${message}"
+            echo "WINDOWS_RUNTIME_MISSING=$message" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Compile the Windows player bridge
+        if: env.WINDOWS_RUNTIME_MISSING != ''
+        shell: pwsh
+        run: |
+          # :desktopJar is what compiles player_bridge.cpp with MSVC. It is attempted
+          # even without the libmpv payload so the C++ side is still verified; any
+          # compile or link error is real and must fail the job.
+          & .\gradlew.bat :composeApp:desktopJar `
+            "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
+            --no-configuration-cache --no-daemon --stacktrace
+
+      - name: Compile desktop targets
+        shell: bash
+        run: |
+          set -o pipefail
+          # :desktopJar builds the C++ player bridge, so :compileKotlinDesktop on Windows
+          # needs WebView2 headers and an MSVC toolchain, not just a JDK.
+          ./gradlew :composeApp:compileKotlinDesktop :composeApp:compileTestKotlinDesktop \
+            --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-compile.log
+
+      - name: Report compile diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-compile.log
+
+      - name: Upload the compile log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-windows-compile-log
+          path: build-compile.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Explain the skipped MSI
+        if: env.WINDOWS_RUNTIME_MISSING != ''
+        run: echo "::warning title=Windows MSI not built::${WINDOWS_RUNTIME_MISSING}"
+
+      - name: Build the MSI
+        if: env.WINDOWS_RUNTIME_MISSING == ''
+        run: ./gradlew :composeApp:packageReleaseMsi -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --stacktrace
+
+      - name: Upload the MSI
+        if: env.WINDOWS_RUNTIME_MISSING == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-windows-msi
+          path: composeApp/build/compose/release-msis/StreamBridge-*.msi
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS arm64
+    if: (inputs.target || 'linux') == 'macos' || (inputs.target || 'linux') == 'all'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Audit the rebrand invariants
+        run: python3 scripts/rebrand/apply_rebrand.py audit
+
+      - name: Fetch the macOS libmpv runtime
+        run: |
+          git lfs install
+          git lfs pull --include="composeApp/src/desktopMain/native/macos/runtime/**" --exclude="" || true
+          total=$(find composeApp/src/desktopMain/native/macos/runtime -name "*.dylib" -print0 | xargs -0 cat | wc -c)
+          echo "macOS dylib payload: ${total} bytes"
+          if (( total < 1000000 )); then
+            message="The macOS dylib payload is unpopulated Git LFS pointers: the objects have never been pushed to this repository, so the app bundle cannot be packaged until they are."
+            echo "::warning title=macOS runtime payload missing::${message}"
+            echo "MACOS_RUNTIME_MISSING=$message" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+          architecture: aarch64
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Compile desktop targets
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :composeApp:compileKotlinDesktop :composeApp:compileTestKotlinDesktop \
+            --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-compile.log
+
+      - name: Report compile diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-compile.log
+
+      - name: Upload the compile log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-windows-compile-log
+          path: build-compile.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Explain the skipped bundle
+        if: env.MACOS_RUNTIME_MISSING != ''
+        run: echo "::warning title=macOS bundle not built::${MACOS_RUNTIME_MISSING}"
+
+      - name: Build the app bundle
+        if: env.MACOS_RUNTIME_MISSING == ''
+        run: ./gradlew :composeApp:createReleaseDistributable -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --stacktrace
+
+      - name: Check the bundle identity
+        if: env.MACOS_RUNTIME_MISSING == ''
+        run: |
+          set -euo pipefail
+          app="composeApp/build/compose/binaries/main-release/app/StreamBridge.app"
+          test -d "$app" || { echo "missing $app" >&2; find composeApp/build/compose -maxdepth 6 >&2; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleName" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes" "$app/Contents/Info.plist"
+
+      - name: Upload the app bundle
+        if: env.MACOS_RUNTIME_MISSING == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-macos-bundle
+          path: composeApp/build/compose/binaries/main-release/app/StreamBridge.app
+          if-no-files-found: error
+          retention-days: 7
