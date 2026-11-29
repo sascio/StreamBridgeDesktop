@@ -241,10 +241,16 @@ jobs:
           emit "windows: $(tr '\n' ' ' < smoke/windows.txt 2>/dev/null | cut -c1-300)"
           # Failures surface at the head of a JVM stack trace, so report those lines.
           emit "first stderr lines: $(head -12 smoke/app-shell.err.log 2>/dev/null | tr '\n' '|' | cut -c1-600)"
-          while IFS= read -r line; do emit "exception: $line"; done < <(
-            grep -hE "^(Exception|Error|Caused by:|[A-Za-z.]*Exception|\s+at (com\.nuvio|org\.jetbrains\.skiko\.SkiaLayer))" \
-              smoke/app-shell.err.log smoke/app-player.err.log 2>/dev/null | head -12
-          )
+          # Report each error's first frame plus the first line of its stack trace, so a
+          # log without the head of the exception is still identifiable.
+          for log in smoke/app-shell.err.log smoke/app-player.err.log; do
+            [[ -f "$log" ]] && grep -nE "^(Exception|Error|Caused by:|[A-Za-z0-9_.]*Exception|[A-Za-z0-9_.]*Error:)" "$log" | head -6 | while IFS=: read -r lineno text; do
+              emit "error in $(basename "$log"):${lineno} $text"
+              sed -n "$((lineno + 1)),$((lineno + 3))p" "$log" | grep -E "^\s+at " | head -2 | while IFS= read -r frame; do
+                emit "  frame: $frame"
+              done
+            done
+          done
           while IFS= read -r line; do emit "app: $line"; done < <(tail -20 smoke/app-shell.out.log 2>/dev/null)
 
       - name: Upload headless smoke evidence
