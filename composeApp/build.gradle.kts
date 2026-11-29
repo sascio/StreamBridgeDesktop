@@ -557,7 +557,13 @@ fun runtimeConfigBoolean(key: String, default: Boolean): Boolean =
 
 val generateRuntimeConfigs = tasks.register<GenerateRuntimeConfigsTask>("generateRuntimeConfigs") {
     outputDir.set(generatedRuntimeConfigDir)
-    localPropertiesFile.set(rootProject.layout.projectDirectory.file("local.properties"))
+    // local.properties is untracked and legitimately absent on CI: only wire it as an
+    // input when it exists, otherwise Gradle fails validation before the task can run
+    // (the task body already treats the file as optional).
+    val localProperties = rootProject.layout.projectDirectory.file("local.properties").asFile
+    if (localProperties.exists()) {
+        localPropertiesFile.set(localProperties)
+    }
     appVersionName.set(releaseAppVersionName)
     appVersionCode.set(releaseAppVersionCode)
     desktopAppVersionName.set(desktopReleaseVersionName)
