@@ -251,6 +251,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          # :desktopJar builds the C++ player bridge, so :compileKotlinDesktop on Windows
+          # needs WebView2 headers and an MSVC toolchain, not just a JDK.
           ./gradlew :composeApp:compileKotlinDesktop :composeApp:compileTestKotlinDesktop \
             --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-compile.log
 
