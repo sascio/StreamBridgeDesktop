@@ -85,18 +85,43 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Compile desktop targets
+        shell: bash
         run: |
+          set -o pipefail
           ./gradlew \
             :composeApp:compileKotlinDesktop \
             :composeApp:compileTestKotlinDesktop \
-            --no-configuration-cache --no-daemon --stacktrace
+            --no-configuration-cache --no-daemon --stacktrace \
+            2>&1 | tee build-compile.log
+
+      - name: Report compile diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-compile.log
+
+      - name: Upload the compile log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-linux-compile-log
+          path: build-compile.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Build the Linux app bundle
+        shell: bash
         run: |
+          set -o pipefail
           ./gradlew \
             :composeApp:createReleaseDistributable \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
-            --no-configuration-cache --no-daemon --stacktrace
+            --no-configuration-cache --no-daemon --stacktrace \
+            2>&1 | tee build-bundle.log
+
+      - name: Report packaging diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-bundle.log
 
       - name: Check the bundle is the StreamBridge build
         run: |
@@ -208,7 +233,25 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Compile desktop targets
-        run: ./gradlew :composeApp:compileKotlinDesktop :composeApp:compileTestKotlinDesktop --no-configuration-cache --no-daemon --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :composeApp:compileKotlinDesktop :composeApp:compileTestKotlinDesktop \
+            --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-compile.log
+
+      - name: Report compile diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-compile.log
+
+      - name: Upload the compile log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-windows-compile-log
+          path: build-compile.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Build the MSI
         run: ./gradlew :composeApp:packageReleaseMsi -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --stacktrace
@@ -250,7 +293,25 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Compile desktop targets
-        run: ./gradlew :composeApp:compileKotlinDesktop :composeApp:compileTestKotlinDesktop --no-configuration-cache --no-daemon --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :composeApp:compileKotlinDesktop :composeApp:compileTestKotlinDesktop \
+            --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-compile.log
+
+      - name: Report compile diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-compile.log
+
+      - name: Upload the compile log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-windows-compile-log
+          path: build-compile.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Build the app bundle
         run: ./gradlew :composeApp:createReleaseDistributable -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --stacktrace
