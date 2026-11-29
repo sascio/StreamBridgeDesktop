@@ -207,9 +207,22 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v6
 
+      - name: Resolve a Python interpreter
+        id: python
+        shell: bash
+        run: |
+          for candidate in python3 python py; do
+            if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>/dev/null; then
+              echo "cmd=$candidate" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No Python 3.8+ interpreter found." >&2
+          exit 1
+
       - name: Audit the rebrand invariants
         shell: bash
-        run: python3 scripts/rebrand/apply_rebrand.py audit
+        run: ${{ steps.python.outputs.cmd }} scripts/rebrand/apply_rebrand.py audit
 
       - name: Fetch the Windows libmpv runtime
         shell: bash

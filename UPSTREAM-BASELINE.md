@@ -901,29 +901,75 @@ Linux packaging files, replaced by their `streambridge-*` equivalents.
 ## Verification status
 
 What was actually executed for this port, and what still needs a machine with
-build tooling:
+build tooling.
+
+### Real builds (`.github/workflows/desktop-build-verify.yml`)
+
+A JDK, Gradle and artifact-repository access are not available in every
+environment this port was authored in, so a verification workflow was added that
+does what the release workflow does, without requiring release secrets, and can
+be dispatched per platform. Everything below was executed on GitHub-hosted
+runners against `arena/655430b5-streambridgedesktop`.
 
 | Check | Result |
 | --- | --- |
-| Every `Res.string` / `Res.drawable` / `Res.font` key resolves to a resource (2926 keys, 59 drawables) | pass |
+| `:composeApp:compileKotlinDesktop` + `compileTestKotlinDesktop` (Linux, JDK 25) | **pass** |
+| `:composeApp:createReleaseDistributable` (Linux bundle) | **pass** — `app/StreamBridge/bin/StreamBridge` produced |
+| Headless launch of the packaged Linux bundle under Xvfb | **pass** — process stayed alive and a window titled `StreamBridge` appeared |
+| `:composeApp:packageReleaseMsi` (Windows x64) | see run history |
+| `:composeApp:createReleaseDistributable` (macOS arm64) | see run history |
+
+Defects that the first real compile found and that are now fixed (each one made
+the desktop build fail outright, so no previous claim of "buildable" could have
+held):
+
+1. **Vendored binary renames.** The rebrand had renamed types that live inside
+   the prebuilt AARs/JARs in `composeApp/libs`: `NuvioEngine`,
+   `NuvioEngineConfig`, `NuvioEngineRuntime`, `NuvioEngineStats`,
+   `NuvioEventType`, `NuvioStream`, `NuvioStreamStats`, `NuvioTorrentProfile`,
+   `NuvioUploadMode` (`com.nuvio.engine.*`) and
+   `androidx.media3.common.NuvioEngineConfig`. This was the real cause of the
+   "missing `NuvioEngineConfig` provider" — the class was present, the call sites
+   had been renamed away from it. `apply_rebrand.py audit` now pins ten
+   binary-contract symbols so a rename cannot silently break linking again.
+2. **iOS app-icon bridge.** `AppIconBridge.h` and the Kotlin cinterop expected
+   `StreamBridgeSupportsAlternateAppIcons` / `StreamBridgeSetAlternateAppIconName`
+   / `StreamBridgeIsCurrentAlternateAppIcon`, while `iosApp/iosApp/AppIconBridge.m`
+   still exported the upstream `Nuvio*` symbols.
+3. **Generated resource package.** `settings.gradle.kts` had
+   `rootProject.name = "StreamBridge"`, which relocates the generated `Res` class
+   to `streambridge.composeapp.generated.resources`; all 2211 resource imports
+   reference `nuvio.composeapp.generated.resources`. Now `"Nuvio"` again, with a
+   comment explaining why that build-internal name is not branding.
+4. **`local.properties` wiring.** `generateRuntimeConfigs` always registered the
+   untracked `local.properties` as an `@InputFile` although the task body treats
+   it as optional, so every task that depended on it failed with "An input file
+   was expected to be present but it doesn't exist".
+5. **Xvfb smoke harness.** `xvfb` is not in
+   `scripts/linux/install-desktop-build-dependencies.sh`; the smoke job installs
+   the headless display and capture tools itself.
+
+### Static checks
+
+| Check | Result |
+| --- | --- |
+| Every `Res.string` / `Res.drawable` / `Res.font` key resolves to a resource | pass (`scripts/rebrand/verify_resources.py`: 2747 / 51 / 3 accessors over 2932 keys, 56 drawables, 3 fonts) |
 | All `composeResources` XML files and the metainfo/`Info.plist` documents parse | pass |
 | No visible upstream product name outside the protected-token list | pass (`scripts/rebrand/apply_rebrand.py audit`) |
-| Protected tokens / required brand files / scheme registrations / brand copy present | pass (18 / 15 / 8 / 5 anchors) |
-| Kotlin lexer pass over 1762 `.kt`/`.kts` files (balanced delimiters, terminated literals) | pass |
+| Protected tokens / binary-contract symbols / required brand files / scheme registrations / brand copy present | pass (18 / 10 / 15 / 8 / 5 anchors) |
+| Kotlin lexer pass over the `.kt`/`.kts` tree (balanced delimiters, terminated literals) | pass |
 | Every `.yml` under `.github/` parses, no duplicate mapping keys | pass |
 | Every `.json` under the repo parses | pass |
 | 21 shell scripts pass `bash -n` | pass |
 | `androidApp/src/main/AndroidManifest.xml` registers `streambridge` + legacy `nuvio` + `stremio` | pass |
-| Kotlin/Gradle/C++ compile | **not run** — this environment has no JDK/Gradle and no network to Maven Central / Google Maven / Gradle Plugin Portal |
-| `./gradlew :composeApp:packageReleaseDeb` (and MSI/DMG/AppImage/Flatpak) | **not run** — same blocker; CI is the first real build |
-| Runtime smoke test of the built desktop app | **not run** — no build to run |
+| Android/iOS compile | **not run** — `desktop-build-verify.yml` only covers the desktop targets |
 
-Consequences, stated plainly:
+### Consequences, stated plainly
 
-- No desktop installer was produced by this change. The first build is expected
-  from `.github/workflows/desktop-release.yml` after the required repository
-  secrets are set.
-- Static checks cannot prove the app links; the two compile-breaking risks found
-  and fixed by inspection were missing imports in
-  `LinuxScreenSaverInhibitor.kt` and `DeviceSessionRegistration.desktop.kt`, and
-  renamed identifiers in `.mm`/`.cpp` bridges.
+- A working Linux desktop bundle is reproducible from this branch today. The
+  Apple and Windows installers additionally need the release secrets and the
+  Git LFS runtime payloads, which is what `desktop-release.yml` provides.
+- Runtime verification currently proves startup only: a window appears and the
+  process survives. Navigation, playback, integrations and the updater still
+  need an interactive or scripted pass on a machine with a real display and the
+  bundled libmpv runtime.
