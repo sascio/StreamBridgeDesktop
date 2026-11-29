@@ -10,6 +10,29 @@ name: Desktop Build Verification
 # bundle, launches it headlessly under Xvfb and inspects the window.
 
 on:
+  # Keep the fast signal on the code that can actually break a build.
+  push:
+    branches: [main]
+    paths:
+      - 'composeApp/**'
+      - 'composeMediaPlayer/**'
+      - 'desktopSentry/**'
+      - 'scripts/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/desktop-build-verify.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'composeApp/**'
+      - 'composeMediaPlayer/**'
+      - 'desktopSentry/**'
+      - 'scripts/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/desktop-build-verify.yml'
   workflow_dispatch:
     inputs:
       mode:
@@ -27,7 +50,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-verify-${{ github.ref }}-${{ inputs.target }}
+  group: desktop-verify-${{ github.ref }}-${{ inputs.target || 'linux' }}
   cancel-in-progress: true
 
 env:
@@ -36,7 +59,7 @@ env:
 jobs:
   linux:
     name: Linux x86_64
-    if: inputs.target == 'linux' || inputs.target == 'all'
+    if: (inputs.target || 'linux') == 'linux' || (inputs.target || 'linux') == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -95,7 +118,7 @@ jobs:
           retention-days: 7
 
       - name: Launch the app headlessly and capture the window
-        if: inputs.mode == 'smoke'
+        if: (inputs.mode || 'compile') == 'smoke'
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool
@@ -128,7 +151,7 @@ jobs:
           cat smoke/result.txt
 
       - name: Upload headless smoke evidence
-        if: inputs.mode == 'smoke'
+        if: (inputs.mode || 'compile') == 'smoke'
         uses: actions/upload-artifact@v7
         with:
           name: streambridge-desktop-linux-smoke
@@ -137,7 +160,7 @@ jobs:
           retention-days: 7
 
       - name: Fail if the app did not start
-        if: inputs.mode == 'smoke'
+        if: (inputs.mode || 'compile') == 'smoke'
         run: |
           set -euo pipefail
           . <(tr ' ' '\n' < smoke/result.txt)
@@ -152,7 +175,7 @@ jobs:
 
   windows:
     name: Windows x64
-    if: inputs.target == 'windows' || inputs.target == 'all'
+    if: (inputs.target || 'linux') == 'windows' || (inputs.target || 'linux') == 'all'
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -200,7 +223,7 @@ jobs:
 
   macos:
     name: macOS arm64
-    if: inputs.target == 'macos' || inputs.target == 'all'
+    if: (inputs.target || 'linux') == 'macos' || (inputs.target || 'linux') == 'all'
     runs-on: macos-15
     timeout-minutes: 90
     steps:
