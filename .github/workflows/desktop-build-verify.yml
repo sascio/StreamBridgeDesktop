@@ -472,8 +472,13 @@ jobs:
           sed -i "s|version=\"0.0.0\"|version=\"$(grep VERSION_NAME composeApp/Configuration/DesktopVersion.properties | cut -d= -f2)\"|" flatpak/com.streambridge.desktop.metainfo.xml
           cp ./scripts/linux/streambridge-flatpak.yml flatpak/streambridge-flatpak.yml
           sed -i "s|\${app_root}|${app_root}|g" flatpak/streambridge-flatpak.yml
-          flatpak-builder --repo=flatpak-repo --force-clean flatpak-build flatpak/streambridge-flatpak.yml 2>&1 | tee -a build-flatpak.log
-          flatpak build-bundle flatpak-repo "${{ matrix.asset }}" com.streambridge.desktop 2>&1 | tee -a build-flatpak.log
+          if ! flatpak-builder --repo=flatpak-repo --force-clean flatpak-build flatpak/streambridge-flatpak.yml 2>&1 | tee build-flatpak-builder.log; then
+            details="$(tail -n 20 build-flatpak-builder.log | tr '\n\r' '  ' | cut -c1-3000)"
+            details="${details//'%'/'%25'}"
+            echo "::error::Flatpak builder failed: ${details}"
+            exit 1
+          fi
+          flatpak build-bundle flatpak-repo "${{ matrix.asset }}" com.streambridge.desktop 2>&1 | tee -a build-flatpak-builder.log
 
       - name: Report package build diagnostics
         if: failure()
