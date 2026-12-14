@@ -377,6 +377,119 @@ jobs:
             echo "::warning title=Player smoke test::The smoke player did not stay up; see smoke/player.png and smoke/app-player.*.log"
           fi
 
+  linux-packages:
+    name: Linux packages (${{ matrix.format }})
+    needs: linux
+    if: (inputs.mode || 'compile') != 'skip-packages'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            task: packageReleaseDeb
+            verify: scripts/linux/verify-linux-deb.sh
+            pattern: composeApp/build/compose/binaries/main-release/deb/*.deb
+            asset: StreamBridge-Desktop-Linux-x86_64.deb
+          - format: rpm
+            task: packageReleaseRpm
+            verify: scripts/linux/verify-linux-rpm.sh
+            pattern: composeApp/build/compose/binaries/main-release/rpm/*.rpm
+            asset: StreamBridge-Desktop-Linux-x86_64.rpm
+          - format: appimage
+            task: packageReleaseAppImage
+            verify: ""
+            pattern: composeApp/build/compose/binaries/main-release/appImage/*.AppImage
+            asset: StreamBridge-Desktop-Linux-x86_64.AppImage
+          - format: flatpak
+            task: createReleaseDistributable
+            verify: ""
+            pattern: ""
+            asset: StreamBridge-Desktop-Linux-x86_64.flatpak
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Install Linux build dependencies
+        run: |
+          bash ./scripts/linux/install-desktop-build-dependencies.sh
+          if [[ "${{ matrix.format }}" == "rpm" ]]; then
+            sudo apt-get install -y --no-install-recommends rpm fakeroot
+          fi
+          if [[ "${{ matrix.format }}" == "deb" ]]; then
+            sudo apt-get install -y --no-install-recommends lintian binutils
+          fi
+          if [[ "${{ matrix.format }}" == "flatpak" ]]; then
+            sudo apt-get install -y --no-install-recommends flatpak flatpak-builder desktop-file-utils
+            sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+            sudo flatpak install -y --system flathub org.gnome.Platform//50 org.gnome.Sdk//50
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure desktop runtime
+        run: bash ./scripts/linux/configure-desktop-runtime.sh
+
+      - name: Build ${{ matrix.format }}
+        if: matrix.format != 'flatpak'
+        run: |
+          set -euo pipefail
+          ./gradlew :composeApp:${{ matrix.task }} \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-${{ matrix.format }}.log
+
+      - name: Build flatpak
+        if: matrix.format == 'flatpak'
+        run: |
+          set -euo pipefail
+          ./gradlew :composeApp:createReleaseDistributable \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-flatpak.log
+          app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/StreamBridge"
+          mkdir -p flatpak
+          cp ./scripts/linux/streambridge-launcher.sh flatpak/streambridge-launcher.sh
+          cp ./scripts/linux/linux-shortcut-definition.sh flatpak/linux-shortcut-definition.sh
+          cp ./scripts/linux/com.streambridge.desktop.metainfo.xml flatpak/com.streambridge.desktop.metainfo.xml
+          chmod +x flatpak/streambridge-launcher.sh
+          sed -i "s|version=\"0.0.0\"|version=\"$(grep VERSION_NAME composeApp/Configuration/DesktopVersion.properties | cut -d= -f2)\"|" flatpak/com.streambridge.desktop.metainfo.xml
+          cp ./scripts/linux/streambridge-flatpak.yml flatpak/streambridge-flatpak.yml
+          sed -i "s|\${app_root}|${app_root}|g" flatpak/streambridge-flatpak.yml
+          flatpak-builder --repo=flatpak-repo --force-clean flatpak-build flatpak/streambridge-flatpak.yml
+          flatpak build-bundle flatpak-repo "${{ matrix.asset }}" com.streambridge.desktop
+
+      - name: Verify the package
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.format }}" == "flatpak" ]]; then
+            test -s "${{ matrix.asset }}" || { echo "flatpak bundle missing" >&2; exit 1; }
+            ls -lh "${{ matrix.asset }}"
+            exit 0
+          fi
+          find composeApp/build/compose -name "$(basename ${{ matrix.pattern }})" 2>/dev/null || true
+          package="$(ls ${{ matrix.pattern }} 2>/dev/null | head -1)"
+          test -n "$package" || { echo "no package produced" >&2; find composeApp/build/compose -maxdepth 6 >&2; exit 1; }
+          echo "package: $package ($(stat -c%s "$package") bytes)"
+          cp "$package" "${{ matrix.asset }}"
+          if [[ -n "${{ matrix.verify }}" ]]; then
+            bash "${{ matrix.verify }}" "${{ matrix.asset }}"
+          fi
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-linux-${{ matrix.format }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
   windows:
     name: Windows x64
     if: (inputs.target || 'linux') == 'windows' || (inputs.target || 'linux') == 'all'
@@ -577,6 +690,43 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleName" "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes" "$app/Contents/Info.plist"
+
+      - name: Build the DMG
+        if: env.MACOS_RUNTIME_MISSING == ''
+        run: |
+          set -o pipefail
+          ./gradlew :composeApp:packageReleaseDmg \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-dmg.log
+
+      - name: Report DMG diagnostics
+        if: failure()
+        run: bash scripts/ci/annotate-build-failure.sh build-dmg.log
+
+      - name: Check the DMG
+        if: env.MACOS_RUNTIME_MISSING == ''
+        run: |
+          set -euo pipefail
+          ls -la composeApp/build/compose/release-dmgs/ || true
+          dmg="$(find composeApp/build/compose -name '*.dmg' | head -1)"
+          test -n "$dmg" || { echo "no DMG was produced" >&2; exit 1; }
+          echo "dmg: $dmg ($(stat -f%z "$dmg") bytes)"
+          # Mount it and prove the app inside is the StreamBridge build.
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint /tmp/dmgcheck
+          ls /tmp/dmgcheck
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "/tmp/dmgcheck/StreamBridge.app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "/tmp/dmgcheck/StreamBridge.app/Contents/Info.plist"
+          hdiutil detach /tmp/dmgcheck
+          echo "DMG_READY=$dmg" >> "$GITHUB_ENV"
+
+      - name: Upload the DMG
+        if: env.MACOS_RUNTIME_MISSING == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-macos-dmg
+          path: composeApp/build/compose/release-dmgs/*.dmg
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload the app bundle
         if: env.MACOS_RUNTIME_MISSING == ''
