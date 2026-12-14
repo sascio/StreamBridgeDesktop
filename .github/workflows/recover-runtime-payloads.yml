@@ -93,8 +93,8 @@ jobs:
 
       - name: Fetch the objects from upstream
         env:
-          UPSTREAM_REPOSITORY: ${{ inputs.upstream_repository }}
-          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+          UPSTREAM_REPOSITORY: ${{ inputs.upstream_repository || 'NuvioMedia/NuvioDesktop' }}
+          UPSTREAM_REF: ${{ inputs.upstream_ref || '1ece6d7ae5dbda29d0ab05952375692a56d81078' }}
         run: |
           set -euo pipefail
           upstream_url="https://github.com/${UPSTREAM_REPOSITORY}.git"
@@ -157,7 +157,7 @@ jobs:
           PY
 
       - name: Push the verified objects to this repository
-        if: inputs.push
+        if: inputs.push || github.event_name == 'push'
         run: |
           set -euo pipefail
           # Copy the verified objects into this repository's LFS store, keyed by
@@ -177,7 +177,7 @@ jobs:
           git lfs push --object-id origin $(python3 -c "import json; print(' '.join(o['oid'] for o in json.load(open('lfs-objects.json'))))") 2>&1 | tail -20
 
       - name: Confirm the objects are served by this repository
-        if: inputs.push
+        if: inputs.push || github.event_name == 'push'
         run: |
           set -euo pipefail
           python3 - <<'PY'
