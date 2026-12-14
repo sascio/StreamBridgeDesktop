@@ -370,6 +370,10 @@ jobs:
       LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      # Optional: a Sentry org/project owned by StreamBridge. Without all three
+      # values the source-bundle upload task is skipped instead of failing.
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
       WEBVIEW2_VERSION: 1.0.4078.44
 
     steps:
@@ -559,6 +563,10 @@ jobs:
       LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      # Optional: a Sentry org/project owned by StreamBridge. Without all three
+      # values the source-bundle upload task is skipped instead of failing.
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
 
     steps:
@@ -694,6 +702,10 @@ jobs:
       LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      # Optional: a Sentry org/project owned by StreamBridge. Without all three
+      # values the source-bundle upload task is skipped instead of failing.
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
 
     steps:
@@ -778,6 +790,10 @@ jobs:
       LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      # Optional: a Sentry org/project owned by StreamBridge. Without all three
+      # values the source-bundle upload task is skipped instead of failing.
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
 
     steps:
@@ -862,6 +878,10 @@ jobs:
       LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      # Optional: a Sentry org/project owned by StreamBridge. Without all three
+      # values the source-bundle upload task is skipped instead of failing.
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
       APPIMAGE_TOOL_VERSION: 1.9.1
       APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
