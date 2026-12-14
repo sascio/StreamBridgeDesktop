@@ -1,0 +1,209 @@
+name: Recover Native Runtime Payloads
+
+# The desktop runtime payloads under
+#   composeApp/src/desktopMain/native/{windows,macos}/runtime
+# are Git LFS pointers in this repository, but the objects they name were never
+# uploaded here, so every Windows and macOS packaging job stops before it can
+# build. They do exist in the upstream repository this port came from.
+#
+# This workflow fetches the objects from upstream, verifies each one against the
+# sha256 recorded in the pointer file, and pushes the verified objects into this
+# repository's LFS store. It refuses to continue if any object is missing or
+# does not hash to the expected value, so a bad payload can never be committed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_repository:
+        description: Repository that holds the LFS objects
+        required: true
+        default: NuvioMedia/NuvioDesktop
+      upstream_ref:
+        description: Commit or branch in that repository
+        required: true
+        default: 1ece6d7ae5dbda29d0ab05952375692a56d81078
+      push:
+        description: Upload the verified objects to this repository
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  recover:
+    name: Fetch, verify, push LFS objects
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          lfs: false
+
+      - name: Install Git LFS
+        run: |
+          git lfs install --skip-repo
+          git lfs version
+
+      - name: Collect the expected objects from the pointer files
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, json, re
+          roots = [
+              "composeApp/src/desktopMain/native/windows/runtime",
+              "composeApp/src/desktopMain/native/macos/runtime",
+          ]
+          objects = []
+          for root in roots:
+              for path in sorted(pathlib.Path(root).rglob("*")):
+                  if not path.is_file():
+                      continue
+                  text = path.read_text(errors="replace")
+                  if not text.startswith("version https://git-lfs.github.com/spec/v1"):
+                      continue
+                  oid = re.search(r"^oid sha256:([0-9a-f]{64})$", text, re.M)
+                  size = re.search(r"^size (\d+)$", text, re.M)
+                  if not (oid and size):
+                      raise SystemExit(f"{path}: unreadable LFS pointer")
+                  objects.append({
+                      "path": str(path),
+                      "oid": oid.group(1),
+                      "size": int(size.group(1)),
+                  })
+          pathlib.Path("lfs-objects.json").write_text(json.dumps(objects, indent=2))
+          total = sum(o["size"] for o in objects)
+          print(f"collected {len(objects)} pointers, {total} bytes expected")
+          by_dir = {}
+          for o in objects:
+              by_dir[o["path"].split("/runtime/")[0]] = by_dir.get(o["path"].split("/runtime/")[0], 0) + 1
+          for k, v in by_dir.items():
+              print(f"  {k}: {v} files")
+          PY
+          echo "### Expected payload" >> "$GITHUB_STEP_SUMMARY"
+          python3 -c "import json; objs = json.load(open('lfs-objects.json')); print('- %d LFS objects, %d bytes' % (len(objs), sum(o['size'] for o in objs)))" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fetch the objects from upstream
+        env:
+          UPSTREAM_REPOSITORY: ${{ inputs.upstream_repository }}
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+        run: |
+          set -euo pipefail
+          upstream_url="https://github.com/${UPSTREAM_REPOSITORY}.git"
+          echo "upstream: ${upstream_url} @ ${UPSTREAM_REF}"
+
+          # Deliberately anonymous. The workflow token belongs to this repository and
+          # has no rights over upstream, and the LFS batch endpoint rejects a token
+          # that does not match the repository being called.
+          env -u GITHUB_TOKEN -u GH_TOKEN             git -c credential.helper= -c http.https://github.com/.extraheader=             clone --quiet --no-checkout --filter=blob:none \
+            "${upstream_url}" /tmp/upstream 2>clone.err || {
+              echo "::error title=Upstream clone failed::$(tail -3 clone.err | tr '\n' ' ')"; exit 1; }
+
+          cd /tmp/upstream
+          env -u GITHUB_TOKEN -u GH_TOKEN \
+            git -c credential.helper= lfs pull \
+            --include="composeApp/src/desktopMain/native/windows/runtime/**" \
+            --include="composeApp/src/desktopMain/native/macos/runtime/**" \
+            --exclude="" 2>&1 | tail -10 || true
+          git checkout --quiet "${UPSTREAM_REF}" -- composeApp/src/desktopMain/native 2>/dev/null || \
+            git checkout --quiet "${UPSTREAM_REF}" 2>/dev/null || true
+
+          echo "objects in the upstream LFS store: $(find .git/lfs/objects -type f 2>/dev/null | wc -l)"
+          echo "payload bytes on disk: $(du -sb composeApp/src/desktopMain/native 2>/dev/null | cut -f1)"
+
+      - name: Verify every object by sha256
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, pathlib, shutil, sys
+          objects = json.load(open("lfs-objects.json"))
+          store = pathlib.Path("/tmp/upstream/.git/lfs/objects")
+          out = pathlib.Path("recovered")
+          out.mkdir(exist_ok=True)
+          missing, bad, ok = [], [], []
+          for o in objects:
+              oid = o["oid"]
+              candidate = store / oid[0:2] / oid[2:4] / oid
+              if not candidate.is_file():
+                  missing.append(o["path"])
+                  continue
+              data = candidate.read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              if digest != oid or len(data) != o["size"]:
+                  bad.append(f"{o['path']} (sha {digest[:12]}, {len(data)} bytes)")
+                  continue
+              target = out / oid
+              shutil.copyfile(candidate, target)
+              ok.append(o["path"])
+          print(f"verified: {len(ok)}, missing: {len(missing)}, corrupt: {len(bad)}")
+          for m in missing[:10]:
+              print("  missing:", m)
+          for b in bad[:10]:
+              print("  corrupt:", b)
+          pathlib.Path("verify.json").write_text(json.dumps({
+              "ok": ok, "missing": missing, "bad": bad,
+          }, indent=2))
+          if missing or bad:
+              print(f"::error title=Payload incomplete::{len(missing)} missing, {len(bad)} corrupt")
+              sys.exit(1)
+          PY
+
+      - name: Push the verified objects to this repository
+        if: inputs.push
+        run: |
+          set -euo pipefail
+          # Copy the verified objects into this repository's LFS store, keyed by
+          # oid exactly as the pointer files expect, then push them.
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          objects = json.load(open("lfs-objects.json"))
+          store = pathlib.Path(".git/lfs/objects")
+          for o in objects:
+              src = pathlib.Path("recovered") / o["oid"]
+              dst = store / o["oid"][0:2] / o["oid"][2:4] / o["oid"]
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              if not dst.exists():
+                  shutil.copyfile(src, dst)
+          print("staged", len(objects), "objects in .git/lfs/objects")
+          PY
+          git lfs push --object-id origin $(python3 -c "import json; print(' '.join(o['oid'] for o in json.load(open('lfs-objects.json'))))") 2>&1 | tail -20
+
+      - name: Confirm the objects are served by this repository
+        if: inputs.push
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, urllib.request
+          objects = json.load(open("lfs-objects.json"))
+          body = json.dumps({
+              "operation": "download",
+              "transfers": ["basic"],
+              "objects": [{"oid": o["oid"], "size": o["size"]} for o in objects],
+          }).encode()
+          repo = os.environ["GITHUB_REPOSITORY"]
+          url = f"https://github.com/{repo}.git/info/lfs/objects/batch"
+          req = urllib.request.Request(url, data=body, headers={
+              "Accept": "application/vnd.git-lfs+json",
+              "Content-Type": "application/vnd.git-lfs+json",
+          })
+          with urllib.request.urlopen(req, timeout=60) as response:
+              payload = json.load(response)
+          failed = [o for o in payload.get("objects", []) if "error" in o]
+          print(f"{len(payload.get('objects', [])) - len(failed)}/{len(objects)} objects now downloadable")
+          for f in failed[:10]:
+              print("  still missing:", f["oid"][:12], f.get("error"))
+          if failed:
+              raise SystemExit(1)
+          PY
+
+      - name: Summarise
+        if: always()
+        run: |
+          {
+            echo "### LFS recovery"
+            echo '```'
+            python3 -c "import json, pathlib; p = pathlib.Path('verify.json'); print(('verified %d, missing %d, corrupt %d' % tuple(len(json.load(open(p))[k]) for k in ('ok','missing','bad'))) if p.exists() else 'verification did not run')"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
