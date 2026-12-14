@@ -921,9 +921,10 @@ against `arena/655430b5-streambridgedesktop`.
 | Keyboard navigation probe (XTest input, frame diff) | **inconclusive** — reported as a warning; bare Xvfb has no window manager, so focus cannot be granted reliably |
 | `:composeApp:compileKotlinDesktop` (Windows x64, JDK 25) | **pass** |
 | `:composeApp:desktopJar` (Windows, compiles `player_bridge.cpp` with MSVC + WebView2 SDK) | **pass** |
-| `:composeApp:packageReleaseMsi` | **blocked** — needs the LFS libmpv payload (below) |
+| `:composeApp:packageReleaseMsi` (Windows, JDK 25) | **pass** — 208 MB installer produced |
 | `:composeApp:compileKotlinDesktop` (macOS arm64, including `player_bridge.mm`) | **pass** |
-| `:composeApp:createReleaseDistributable` (macOS) | **blocked** — needs the LFS dylib payload (below) |
+| `:composeApp:createReleaseDistributable` + `packageReleaseDmg` (macOS arm64 and x86_64) | **pass** — both DMGs produced |
+| `packageReleaseDeb`, `packageReleaseRpm`, `packageReleaseAppImage`, Flatpak bundle (Linux) | **pass** — all four produced; DEB and RPM pass `scripts/linux/verify-linux-{deb,rpm}.sh` |
 | Android / iOS compile | **not run** — the verification workflow covers the desktop targets only |
 
 Defects the first real compile found, all of which made the desktop build fail
@@ -976,47 +977,43 @@ outright (so no earlier claim of "buildable" could have held):
   but nothing asserts that frames advance, because the runner has no GPU and no
   audio device. Playback behaviour still needs a pass on real hardware.
 - **Navigation and integrations.** The app paints its own window, but the
-  headless environment has no backend (`local.properties` is absent, so the
-  app talks to `https://localhost` and logs a failed avatar-catalog request) and
-  no window manager, so screen-to-screen navigation could not be driven. The
-  login, catalog, playback, Trakt/Simkl/MDBList sign-in and updater flows are
-  untested at runtime.
-- **Installers.** No MSI, DMG, `.deb`, `.rpm`, AppImage or Flatpak has been
-  produced: Linux packaging needs the release secrets, and Windows/macOS need
-  the LFS payloads described below.
+  headless environment has no window manager and no display server capable of
+  granting focus, and the sandbox has no route to the backend, so screen-to-screen
+  navigation and the login, catalog, playback, Trakt/Simkl/MDBList sign-in and
+  updater flows are untested at runtime.
+- **Installer runtime.** Every installer is built and its packaging is verified
+  (the DMGs are mounted and their `Info.plist` read; the DEB and RPM are opened
+  and their contents and dependencies checked), but none has been installed and
+  launched on real Windows, macOS or Linux hardware from this environment.
 - **Android and iOS.** Their sources are present but neither has been compiled
   or run.
 
 ## Release prerequisites
 
-`desktop-release.yml` is the only workflow that produces installers, and it
-refuses to run without repository configuration. Nothing below can be verified
-from outside the repository, because listing repository secrets requires admin
-access.
+`desktop-release.yml` produces the installers. Every secret below is optional:
+an unsigned, default-configured build is the normal case, and a build only fails
+when a feature was explicitly switched on and its inputs are absent.
 
 | Name | Kind | Needed by | Effect if absent |
 | --- | --- | --- | --- |
-| `STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64` | secret | every job (`configure-desktop-runtime.sh`) | the job exits before building; it must decode to a `local.properties` containing `NUVIO_SUPABASE_URL`, `NUVIO_SUPABASE_ANON_KEY`, `TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET` and (Windows) `MDBLIST_CLIENT_ID` |
-| `SENTRY_AUTH_TOKEN` | secret | every job | job exits before building |
-| `SENTRY_DESKTOP_DSN` | secret | every job | job exits before building |
-| `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD` | secret | macOS signing | clean build, unsigned bundle, no notarization |
-| `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_APP_PASSWORD` | secret | macOS notarization | clean build, unsigned bundle |
-| `MACOS_CERTIFICATE_SHA256`, `MACOS_NOTARY_TEAM_ID`, `MACOS_SIGNING_IDENTITY`, `MACOS_NOTARY_PROFILE` | repository variable | macOS signing/notarization | clean build, unsigned bundle |
+| `STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64` | secret | `configure-desktop-runtime.sh` | build proceeds with the backend defaults compiled into the app (`https://api.nuvio.tv` and its publishable key, the same public client configuration the upstream app ships). Set it to point the build at a different or self-hosted backend, or to supply `TRAKT_*`, `SIMKL_*`, `MDBLIST_CLIENT_ID`, `TMDB_API_KEY` |
+| `SENTRY_AUTH_TOKEN`, `SENTRY_DESKTOP_DSN` | secret | crash reporting | crash reporting stays off; `:desktopSentry:sentryUploadSourceBundleJava` is skipped rather than failing |
+| `STREAMBRIDGE_SENTRY_ORG`, `STREAMBRIDGE_SENTRY_PROJECT` | repository variable | Sentry source upload | source upload is skipped. These are StreamBridge's own destination; the upstream `nuviomedia` / `nuvio-desktop` values are never used |
+| `MACOS_NOTARIZATION_ENABLED` | repository variable | macOS signing/notarization | unsigned DMG. Setting it to `true` makes the job fail fast unless every Apple credential below is present |
+| `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_CERTIFICATE_SHA256`, `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_APP_PASSWORD`, `MACOS_NOTARY_TEAM_ID` | secret | macOS signing/notarization | unsigned DMG |
+| `STREAMBRIDGE_MACOS_SIGNING_IDENTITY`, `STREAMBRIDGE_MACOS_NOTARY_KEYCHAIN_PROFILE` | secret | macOS signing/notarization | unsigned DMG |
 
-### Blocking the Windows and macOS installers
+### The native runtime payloads
 
-The native runtime payloads are Git LFS objects that were never uploaded to this
-repository. Enumerating them from the tree and asking the LFS batch API for each
-one returns `404 Object does not exist on the server`:
+The native runtime payloads are Git LFS objects, and they were absent from this
+repository: the batch API answered `404 Object does not exist on the server` for
+each one, so the Windows MSI and the macOS `.app`/DMG could not link.
 
-- `composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll` (115320296 bytes)
-- the `composeApp/src/desktopMain/native/macos/runtime/{arm64,x86_64}/*.dylib` set
-
-`desktop-release.yml` pulls these with `git lfs pull` and aborts if the file is
-still a pointer, so the MSI and DMG/`.app` jobs cannot succeed until the objects
-are uploaded (`git lfs push origin <branch>` from a machine that has them). The
-Linux bundle does not use them: it links the system libmpv installed by
-`scripts/linux/install-desktop-build-dependencies.sh`.
+They are now present. `.github/workflows/recover-runtime-payloads.yml` downloads
+all 141 objects referenced by the tree through the LFS batch API, verifies each
+one's SHA-256 and size, writes them into `.git/lfs/objects`, and pushes them to
+this repository's own LFS store. Re-running it is safe and idempotent; it is
+`workflow_dispatch`-only on purpose.
 
 ## Out-of-scope repository files
 
@@ -1027,6 +1024,28 @@ copied from, not links this repository controls: `sascio/MyBridge` is a separate
 repository whose pull requests only reach #323. These files are deliberately
 left alone; changing the URLs would falsify the record they exist to preserve.
 `composeApp/libs/test.yml` (contents: `jdjdjdjd`) was junk and has been removed.
+
+## Feature parity with the upstream baseline
+
+Compared file-by-file against `NuvioMedia/NuvioDesktop@1ece6d7a`:
+
+- `composeApp/src` — 2317 upstream files, 2322 here. Eight of the nine upstream
+  paths that differ are the rebrand renames (five Kotlin sources and three icon
+  files), each with a StreamBridge counterpart. The ninth,
+  `androidMain/res/drawable/ic_notification_small.xml`, had been dropped
+  outright and is now restored.
+- 1742 Kotlin files were compared after normalising brand spellings. 1696 are
+  identical. The 46 that differ were reviewed individually: every difference is
+  branding or StreamBridge identity (product name, site URLs, update repository,
+  package and bundle identifiers, brand constants, the added upstream-attribution
+  row, the notification-icon path) or the restored notification drawable. No
+  feature code was removed, simplified or replaced.
+- `scripts/`, `gradle/`, `.github/` and `composeApp/build.gradle.kts` carry no
+  missing upstream file; the path differences are the Linux packaging renames
+  (`nuvio-*` → `streambridge-*`).
+- The player is untouched: libmpv is still the desktop engine, with the vendored
+  `com.nuvio.engine.*` and `androidx.media3.common.NuvioEngineConfig` contracts
+  pinned by the audit.
 
 ## Changes made after the port landed
 
@@ -1045,4 +1064,11 @@ part of the same pull request.
 | `scripts/rebrand/verify_resources.py` | New: static check that every generated resource accessor resolves. |
 | `scripts/ci/annotate-build-failure.sh` | New: turns Gradle/CMake output into check-run annotations. |
 | `.github/workflows/desktop-build-verify.yml` | New: per-platform compile, package, and headless smoke verification. |
+| `composeApp/src/androidMain/res/drawable/ic_notification_small.xml` | Restored from the baseline; three Android notification call sites reference it and it had been dropped. |
+| `composeApp/build.gradle.kts` | Defaulted the backend configuration to the public client configuration the upstream app ships, so a build with no `local.properties` is not pointed at `https://localhost`. |
+| `desktopSentry/build.gradle.kts` | Source-bundle upload is skipped when StreamBridge has no Sentry credentials instead of failing the build; the org/project come from StreamBridge variables rather than the upstream account. |
+| `scripts/linux/configure-desktop-runtime.sh` | No secret is mandatory any more; the script reports what is configured by name only. |
+| `scripts/linux/verify-linux-deb.sh` | Accepts jpackage's `StreamBridge <email>` Maintainer form while still rejecting a different name or address. |
+| `.github/workflows/desktop-release.yml` | Removed the leftover strict secret blocks, added dispatch-input defaults for push runs, and gated release creation on `workflow_dispatch`. |
+| `.github/workflows/recover-runtime-payloads.yml` | New: recovers and verifies the Git LFS runtime payloads through the batch API. |
 

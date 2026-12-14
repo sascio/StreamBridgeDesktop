@@ -99,9 +99,12 @@ Linux:
 ```
 
 Release CI (`.github/workflows/desktop-release.yml`) produces
-`StreamBridge-Desktop-{macOS,Windows-x64,Linux-x86_64}-<version>.*` artefacts. It
-expects the repository secrets `STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64`,
-`STREAMBRIDGE_MACOS_SIGNING_IDENTITY`, and `STREAMBRIDGE_MACOS_NOTARY_KEYCHAIN_PROFILE`.
+`StreamBridge-Desktop-{macOS,Windows-x64,Linux-x86_64}-<version>.*` artefacts.
+Every repository secret is optional: without them the build is unsigned and uses
+the compiled-in backend defaults. `STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64`
+overrides the backend and service credentials, and the macOS signing/notarization
+values are only required when notarization is explicitly switched on. See
+[`UPSTREAM-BASELINE.md`](./UPSTREAM-BASELINE.md#release-prerequisites).
 
 The app is built with Kotlin Multiplatform and Compose Multiplatform.
 
