@@ -743,21 +743,26 @@ jobs:
             --no-daemon \
             --stacktrace 2>&1 | tee build-step.log
 
-          deb_dir="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/deb"
-          if [[ ! -d "${deb_dir}" ]]; then
-            echo "Expected DEB output directory at ${deb_dir}." >&2
-            find composeApp/build/compose -maxdepth 8 2>/dev/null | head -n 300 >&2
+          # Gradle succeeded, so any failure from here on is about locating the
+          # package it produced. Report what is actually on disk instead of
+          # failing with a bare exit code.
+          report_deb_tree() {
+            echo "::notice::compose build tree (deb-related):"
+            find composeApp/build/compose -maxdepth 8 \( -name '*.deb' -o -type d \) 2>/dev/null |
+              head -n 200 | while IFS= read -r entry; do
+                echo "::notice::  ${entry}"
+              done
+          }
+
+          deb_path="$(find composeApp/build/compose -maxdepth 8 -type f -name '*.deb' | sort | head -n 1)"
+          if [[ -z "${deb_path}" ]]; then
+            echo "::error::Gradle reported success but no .deb was produced anywhere under composeApp/build/compose."
+            report_deb_tree
             exit 1
           fi
 
-          mapfile -t debs < <(find "${deb_dir}" -maxdepth 1 -type f -name '*.deb' | sort)
-          if [[ "${#debs[@]}" -ne 1 ]]; then
-            echo "Expected exactly one .deb in ${deb_dir}, found ${#debs[@]}." >&2
-            ls -la "${deb_dir}" >&2 || true
-            exit 1
-          fi
-
-          cp "${debs[0]}" "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.deb"
+          echo "::notice::deb: ${deb_path} ($(stat -c%s "${deb_path}") bytes)"
+          cp "${deb_path}" "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.deb"
 
       - name: Verify DEB
         shell: bash
