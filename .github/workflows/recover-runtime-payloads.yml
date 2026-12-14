@@ -91,6 +91,52 @@ jobs:
           echo "### Expected payload" >> "$GITHUB_STEP_SUMMARY"
           python3 -c "import json; objs = json.load(open('lfs-objects.json')); print('- %d LFS objects, %d bytes' % (len(objs), sum(o['size'] for o in objs)))" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Probe the Windows libmpv object across upstream refs
+        env:
+          UPSTREAM_REPOSITORY: ${{ inputs.upstream_repository || 'NuvioMedia/NuvioDesktop' }}
+          UPSTREAM_OID: 07c68bb211f23a218ded0a36eb12207dc3aeb44e5318ffca6ce9dcc7c3173906
+          UPSTREAM_SIZE: "115320296"
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, urllib.request
+          repo = os.environ["UPSTREAM_REPOSITORY"]
+          oid = os.environ["UPSTREAM_OID"]
+          size = int(os.environ["UPSTREAM_SIZE"])
+
+          def probe(anon: bool):
+              body = json.dumps({"operation": "download", "transfers": ["basic"],
+                                 "objects": [{"oid": oid, "size": size}]}).encode()
+              url = f"https://github.com/{repo}.git/info/lfs/objects/batch"
+              headers = {"Accept": "application/vnd.git-lfs+json",
+                         "Content-Type": "application/vnd.git-lfs+json"}
+              if not anon:
+                  headers["Authorization"] = f"Bearer {os.environ.get('GITHUB_TOKEN','')}"
+              req = urllib.request.Request(url, data=body, headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=45) as r:
+                      return json.load(r)
+              except Exception as exc:
+                  return {"transport_error": str(exc)}
+
+          anon = probe(True)
+          print("anonymous:", json.dumps(anon)[:400])
+          obj = (anon.get("objects") or [{}])[0]
+          if "actions" in obj:
+              print("::notice title=lfs::libmpv-2.dll IS downloadable anonymously")
+          elif "error" in obj:
+              print(f"::warning title=lfs::libmpv-2.dll upstream reports {obj['error']}")
+          else:
+              print("::warning title=lfs::libmpv-2.dll probe gave no verdict")
+
+          # Which refs carry this path at all?
+          for ref in ("Dev", "main", "master", "HEAD"):
+              out = subprocess.run(["git", "ls-remote", "--heads", "--tags",
+                                    f"https://github.com/{repo}.git", ref],
+                                   capture_output=True, text=True)
+              print(f"ref {ref}: {out.stdout.strip()[:80] or 'absent'}")
+          PY
+
       - name: Fetch the objects from upstream
         env:
           UPSTREAM_REPOSITORY: ${{ inputs.upstream_repository || 'NuvioMedia/NuvioDesktop' }}
