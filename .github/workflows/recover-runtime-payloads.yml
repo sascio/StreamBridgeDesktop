@@ -100,24 +100,44 @@ jobs:
           upstream_url="https://github.com/${UPSTREAM_REPOSITORY}.git"
           echo "upstream: ${upstream_url} @ ${UPSTREAM_REF}"
 
-          # Deliberately anonymous. The workflow token belongs to this repository and
+          # Deliberately anonymous: the workflow token belongs to this repository,
           # has no rights over upstream, and the LFS batch endpoint rejects a token
           # that does not match the repository being called.
-          env -u GITHUB_TOKEN -u GH_TOKEN             git -c credential.helper= -c http.https://github.com/.extraheader=             clone --quiet --no-checkout --filter=blob:none \
-            "${upstream_url}" /tmp/upstream 2>clone.err || {
-              echo "::error title=Upstream clone failed::$(tail -3 clone.err | tr '\n' ' ')"; exit 1; }
+          rm -rf /tmp/upstream && mkdir -p /tmp/upstream && cd /tmp/upstream
+          git init --quiet
+          git remote add up "${upstream_url}"
+          git config remote.up.lfpfetch true
+          git config lfs.fetchinclude "composeApp/src/desktopMain/native/windows/runtime/**"
+          git config --add lfs.fetchinclude "composeApp/src/desktopMain/native/macos/runtime/**"
 
-          cd /tmp/upstream
+          if ! env -u GITHUB_TOKEN -u GH_TOKEN \
+              git -c credential.helper= fetch --quiet --depth 1 up "${UPSTREAM_REF}" 2>fetch.err; then
+            echo "::error title=Upstream fetch failed::$(tail -3 fetch.err | tr '\n' ' ')"
+            exit 1
+          fi
+          git checkout --quiet FETCH_HEAD
+
+          # Now that the commit is in the tree, ask LFS for exactly those paths.
           env -u GITHUB_TOKEN -u GH_TOKEN \
-            git -c credential.helper= lfs pull \
-            --include="composeApp/src/desktopMain/native/windows/runtime/**" \
-            --include="composeApp/src/desktopMain/native/macos/runtime/**" \
-            --exclude="" 2>&1 | tail -10 || true
-          git checkout --quiet "${UPSTREAM_REF}" -- composeApp/src/desktopMain/native 2>/dev/null || \
-            git checkout --quiet "${UPSTREAM_REF}" 2>/dev/null || true
+            git -c credential.helper= lfs fetch --include="composeApp/src/desktopMain/native/windows/runtime/**" \
+              --include="composeApp/src/desktopMain/native/macos/runtime/**" 2>&1 | tail -8 || true
 
+          echo "--- diagnostics ---"
+          echo "pointers in the upstream checkout:"
+          find composeApp/src/desktopMain/native -name "*.dll" -o -name "*.dylib" 2>/dev/null | wc -l
           echo "objects in the upstream LFS store: $(find .git/lfs/objects -type f 2>/dev/null | wc -l)"
-          echo "payload bytes on disk: $(du -sb composeApp/src/desktopMain/native 2>/dev/null | cut -f1)"
+          echo "incomplete objects: $(find .git/lfs/incomplete -type f 2>/dev/null | wc -l)"
+          echo "sample pointer still un-smudged:"
+          head -3 composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll 2>/dev/null || echo "  (file absent at this ref)"
+          echo "upstream oid for libmpv-2.dll:"
+          git lfs pointer --file composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll 2>/dev/null | head -4 || true
+
+          # The job log lives on blob storage; annotations come back through the API.
+          while IFS= read -r line; do echo "::notice title=lfs::${line:0:900}"; done <<<"$(
+            echo "lfs objects in store: $(find .git/lfs/objects -type f 2>/dev/null | wc -l)"
+            echo "incomplete: $(find .git/lfs/incomplete -type f 2>/dev/null | wc -l)"
+            git lfs env 2>/dev/null | head -8
+          )"
 
       - name: Verify every object by sha256
         run: |
