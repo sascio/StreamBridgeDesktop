@@ -1,5 +1,7 @@
 name: Build Desktop Release
 
+# configure-desktop-runtime.sh handles the NUVIO_SUPABASE_URL build-contract key.
+
 on:
   workflow_dispatch:
     inputs:
@@ -368,12 +370,6 @@ jobs:
       # values the source-bundle upload task is skipped instead of failing.
       SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
-      # Optional override for the backend the app talks to. The name is a
-      # build-contract key read by composeApp/build.gradle.kts and
-      # scripts/linux/configure-desktop-runtime.sh, so it keeps its upstream
-      # spelling the same way the vendored engine symbols do. When unset, the
-      # compiled-in public default is used.
-      NUVIO_SUPABASE_URL: ${{ vars.STREAMBRIDGE_SUPABASE_URL }}
       WEBVIEW2_VERSION: 1.0.4078.44
 
     steps:
@@ -567,12 +563,6 @@ jobs:
       # values the source-bundle upload task is skipped instead of failing.
       SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
-      # Optional override for the backend the app talks to. The name is a
-      # build-contract key read by composeApp/build.gradle.kts and
-      # scripts/linux/configure-desktop-runtime.sh, so it keeps its upstream
-      # spelling the same way the vendored engine symbols do. When unset, the
-      # compiled-in public default is used.
-      NUVIO_SUPABASE_URL: ${{ vars.STREAMBRIDGE_SUPABASE_URL }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
 
     steps:
@@ -712,12 +702,6 @@ jobs:
       # values the source-bundle upload task is skipped instead of failing.
       SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
-      # Optional override for the backend the app talks to. The name is a
-      # build-contract key read by composeApp/build.gradle.kts and
-      # scripts/linux/configure-desktop-runtime.sh, so it keeps its upstream
-      # spelling the same way the vendored engine symbols do. When unset, the
-      # compiled-in public default is used.
-      NUVIO_SUPABASE_URL: ${{ vars.STREAMBRIDGE_SUPABASE_URL }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
 
     steps:
@@ -816,12 +800,6 @@ jobs:
       # values the source-bundle upload task is skipped instead of failing.
       SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
-      # Optional override for the backend the app talks to. The name is a
-      # build-contract key read by composeApp/build.gradle.kts and
-      # scripts/linux/configure-desktop-runtime.sh, so it keeps its upstream
-      # spelling the same way the vendored engine symbols do. When unset, the
-      # compiled-in public default is used.
-      NUVIO_SUPABASE_URL: ${{ vars.STREAMBRIDGE_SUPABASE_URL }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
 
     steps:
@@ -910,12 +888,6 @@ jobs:
       # values the source-bundle upload task is skipped instead of failing.
       SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
-      # Optional override for the backend the app talks to. The name is a
-      # build-contract key read by composeApp/build.gradle.kts and
-      # scripts/linux/configure-desktop-runtime.sh, so it keeps its upstream
-      # spelling the same way the vendored engine symbols do. When unset, the
-      # compiled-in public default is used.
-      NUVIO_SUPABASE_URL: ${{ vars.STREAMBRIDGE_SUPABASE_URL }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
       APPIMAGE_TOOL_VERSION: 1.9.1
       APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0

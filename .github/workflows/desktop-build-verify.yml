@@ -400,7 +400,7 @@ jobs:
           - format: appimage
             task: packageReleaseAppImage
             verify: ""
-            pattern: composeApp/build/compose/binaries/main-release/appImage/*.AppImage
+            pattern: composeApp/build/compose/release-appimages/*.AppImage
             asset: StreamBridge-Desktop-Linux-x86_64.AppImage
           - format: flatpak
             task: createReleaseDistributable
@@ -415,7 +415,7 @@ jobs:
         run: |
           bash ./scripts/linux/install-desktop-build-dependencies.sh
           if [[ "${{ matrix.format }}" == "rpm" ]]; then
-            sudo apt-get install -y --no-install-recommends rpm fakeroot
+            sudo apt-get install -y --no-install-recommends rpm fakeroot cpio
           fi
           if [[ "${{ matrix.format }}" == "deb" ]]; then
             sudo apt-get install -y --no-install-recommends lintian binutils
@@ -437,6 +437,18 @@ jobs:
 
       - name: Configure desktop runtime
         run: bash ./scripts/linux/configure-desktop-runtime.sh
+
+      - name: Install AppImage tooling
+        if: matrix.format == 'appimage'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends zsync
+          tool="${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "$tool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $tool" | sha256sum -c -
+          chmod +x "$tool"
+          echo "APPIMAGETOOL=$tool" >> "$GITHUB_ENV"
+          echo "APPIMAGE_WEBSITE_URL=https://github.com/sascio/StreamBridgeDesktop" >> "$GITHUB_ENV"
 
       - name: Build ${{ matrix.format }}
         if: matrix.format != 'flatpak'
@@ -464,6 +476,11 @@ jobs:
           sed -i "s|\${app_root}|${app_root}|g" flatpak/streambridge-flatpak.yml
           flatpak-builder --repo=flatpak-repo --force-clean flatpak-build flatpak/streambridge-flatpak.yml
           flatpak build-bundle flatpak-repo "${{ matrix.asset }}" com.streambridge.desktop
+
+      - name: Report package build diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh "build-${{ matrix.format }}.log"
 
       - name: Verify the package
         run: |

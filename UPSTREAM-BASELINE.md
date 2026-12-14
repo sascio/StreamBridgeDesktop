@@ -1010,9 +1010,9 @@ repository: the batch API answered `404 Object does not exist on the server` for
 each one, so the Windows MSI and the macOS `.app`/DMG could not link.
 
 They are now present. `.github/workflows/recover-runtime-payloads.yml` downloads
-all 141 objects referenced by the tree through the LFS batch API, verifies each
-one's SHA-256 and size, writes them into `.git/lfs/objects`, and pushes them to
-this repository's own LFS store. Re-running it is safe and idempotent; it is
+the runtime objects referenced by the tree through the LFS batch API, verifies each
+one's SHA-256 and size, writes them into `.git/lfs/objects`, and can push them to
+this repository's own LFS store when its `push` input is enabled. Re-running it is safe and idempotent; it is
 `workflow_dispatch`-only on purpose.
 
 ## Out-of-scope repository files
@@ -1027,25 +1027,10 @@ left alone; changing the URLs would falsify the record they exist to preserve.
 
 ## Feature parity with the upstream baseline
 
-Compared file-by-file against `NuvioMedia/NuvioDesktop@1ece6d7a`:
-
-- `composeApp/src` — 2317 upstream files, 2322 here. Eight of the nine upstream
-  paths that differ are the rebrand renames (five Kotlin sources and three icon
-  files), each with a StreamBridge counterpart. The ninth,
-  `androidMain/res/drawable/ic_notification_small.xml`, had been dropped
-  outright and is now restored.
-- 1742 Kotlin files were compared after normalising brand spellings. 1696 are
-  identical. The 46 that differ were reviewed individually: every difference is
-  branding or StreamBridge identity (product name, site URLs, update repository,
-  package and bundle identifiers, brand constants, the added upstream-attribution
-  row, the notification-icon path) or the restored notification drawable. No
-  feature code was removed, simplified or replaced.
-- `scripts/`, `gradle/`, `.github/` and `composeApp/build.gradle.kts` carry no
-  missing upstream file; the path differences are the Linux packaging renames
-  (`nuvio-*` → `streambridge-*`).
-- The player is untouched: libmpv is still the desktop engine, with the vendored
-  `com.nuvio.engine.*` and `androidx.media3.common.NuvioEngineConfig` contracts
-  pinned by the audit.
+A source comparison against `NuvioMedia/NuvioDesktop@1ece6d7a` was performed;
+this is not a substitute for runtime verification of each feature. See the
+verification gaps above. The desktop player remains based on libmpv, and the
+rebrand audit protects the vendored engine binary-contract symbols.
 
 ## Changes made after the port landed
 
