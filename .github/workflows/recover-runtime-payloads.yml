@@ -12,6 +12,12 @@ name: Recover Native Runtime Payloads
 # does not hash to the expected value, so a bad payload can never be committed.
 
 on:
+  # Temporary: allows the workflow to run from the feature branch while it is being
+  # brought up, because GitHub only dispatches workflows that exist on the default
+  # branch. It is removed again once the payloads are in place.
+  push:
+    branches: [arena/655430b5-streambridgedesktop]
+    paths: [.github/workflows/recover-runtime-payloads.yml]
   workflow_dispatch:
     inputs:
       upstream_repository:
