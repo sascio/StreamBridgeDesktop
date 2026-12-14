@@ -764,6 +764,11 @@ jobs:
           echo "::notice::deb: ${deb_path} ($(stat -c%s "${deb_path}") bytes)"
           cp "${deb_path}" "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.deb"
 
+      - name: Report DEB diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-step.log || true
+
       - name: Verify DEB
         shell: bash
         run: |
