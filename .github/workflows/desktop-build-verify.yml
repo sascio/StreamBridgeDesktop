@@ -420,11 +420,6 @@ jobs:
           if [[ "${{ matrix.format }}" == "deb" ]]; then
             sudo apt-get install -y --no-install-recommends lintian binutils
           fi
-          if [[ "${{ matrix.format }}" == "flatpak" ]]; then
-            sudo apt-get install -y --no-install-recommends flatpak flatpak-builder desktop-file-utils
-            sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-            sudo flatpak install -y --system flathub org.gnome.Platform//50 org.gnome.Sdk//50
-          fi
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -465,6 +460,9 @@ jobs:
           ./gradlew :composeApp:createReleaseDistributable \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-flatpak.log
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder desktop-file-utils
+          sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y --system flathub org.gnome.Platform//50 org.gnome.Sdk//50
           app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/StreamBridge"
           mkdir -p flatpak
           cp ./scripts/linux/streambridge-launcher.sh flatpak/streambridge-launcher.sh
@@ -474,8 +472,8 @@ jobs:
           sed -i "s|version=\"0.0.0\"|version=\"$(grep VERSION_NAME composeApp/Configuration/DesktopVersion.properties | cut -d= -f2)\"|" flatpak/com.streambridge.desktop.metainfo.xml
           cp ./scripts/linux/streambridge-flatpak.yml flatpak/streambridge-flatpak.yml
           sed -i "s|\${app_root}|${app_root}|g" flatpak/streambridge-flatpak.yml
-          flatpak-builder --repo=flatpak-repo --force-clean flatpak-build flatpak/streambridge-flatpak.yml
-          flatpak build-bundle flatpak-repo "${{ matrix.asset }}" com.streambridge.desktop
+          flatpak-builder --repo=flatpak-repo --force-clean flatpak-build flatpak/streambridge-flatpak.yml 2>&1 | tee -a build-flatpak.log
+          flatpak build-bundle flatpak-repo "${{ matrix.asset }}" com.streambridge.desktop 2>&1 | tee -a build-flatpak.log
 
       - name: Report package build diagnostics
         if: failure()
