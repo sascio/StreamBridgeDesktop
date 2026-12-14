@@ -921,7 +921,7 @@ against `arena/655430b5-streambridgedesktop`.
 | Keyboard navigation probe (XTest input, frame diff) | **inconclusive** — reported as a warning; bare Xvfb has no window manager, so focus cannot be granted reliably |
 | `:composeApp:compileKotlinDesktop` (Windows x64, JDK 25) | **pass** |
 | `:composeApp:desktopJar` (Windows, compiles `player_bridge.cpp` with MSVC + WebView2 SDK) | **pass** |
-| `:composeApp:packageReleaseMsi` (Windows, JDK 25) | **pass** — 208 MB installer produced |
+| `:composeApp:packageReleaseMsi` (Windows, JDK 25) | **pass** — installer produced (CI artifact archive: 208 MB) |
 | `:composeApp:compileKotlinDesktop` (macOS arm64, including `player_bridge.mm`) | **pass** |
 | `:composeApp:createReleaseDistributable` + `packageReleaseDmg` (macOS arm64 and x86_64) | **pass** — both DMGs produced |
 | `packageReleaseDeb`, `packageReleaseRpm`, `packageReleaseAppImage`, Flatpak bundle (Linux) | **pass** — all four produced; DEB and RPM pass `scripts/linux/verify-linux-{deb,rpm}.sh` |
@@ -991,13 +991,13 @@ outright (so no earlier claim of "buildable" could have held):
 ## Release prerequisites
 
 `desktop-release.yml` produces the installers. Every secret below is optional:
-an unsigned, default-configured build is the normal case, and a build only fails
-when a feature was explicitly switched on and its inputs are absent.
+an unsigned, default-configured build is possible without them. Other build or
+packaging errors can still fail the workflow.
 
 | Name | Kind | Needed by | Effect if absent |
 | --- | --- | --- | --- |
 | `STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64` | secret | `configure-desktop-runtime.sh` | build proceeds with the backend defaults compiled into the app (`https://api.nuvio.tv` and its publishable key, the same public client configuration the upstream app ships). Set it to point the build at a different or self-hosted backend, or to supply `TRAKT_*`, `SIMKL_*`, `MDBLIST_CLIENT_ID`, `TMDB_API_KEY` |
-| `SENTRY_AUTH_TOKEN`, `SENTRY_DESKTOP_DSN` | secret | crash reporting | crash reporting stays off; `:desktopSentry:sentryUploadSourceBundleJava` is skipped rather than failing |
+| `SENTRY_AUTH_TOKEN`, `SENTRY_DESKTOP_DSN` | secret | Sentry | Without a DSN, desktop crash reporting stays off. Source upload is skipped without a token, org or project. |
 | `STREAMBRIDGE_SENTRY_ORG`, `STREAMBRIDGE_SENTRY_PROJECT` | repository variable | Sentry source upload | source upload is skipped. These are StreamBridge's own destination; the upstream `nuviomedia` / `nuvio-desktop` values are never used |
 | `MACOS_NOTARIZATION_ENABLED` | repository variable | macOS signing/notarization | unsigned DMG. Setting it to `true` makes the job fail fast unless every Apple credential below is present |
 | `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_CERTIFICATE_SHA256`, `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_APP_PASSWORD`, `MACOS_NOTARY_TEAM_ID` | secret | macOS signing/notarization | unsigned DMG |
@@ -1054,6 +1054,6 @@ part of the same pull request.
 | `desktopSentry/build.gradle.kts` | Source-bundle upload is skipped when StreamBridge has no Sentry credentials instead of failing the build; the org/project come from StreamBridge variables rather than the upstream account. |
 | `scripts/linux/configure-desktop-runtime.sh` | No secret is mandatory any more; the script reports what is configured by name only. |
 | `scripts/linux/verify-linux-deb.sh` | Accepts jpackage's `StreamBridge <email>` Maintainer form while still rejecting a different name or address. |
-| `.github/workflows/desktop-release.yml` | Removed the leftover strict secret blocks, added dispatch-input defaults for push runs, and gated release creation on `workflow_dispatch`. |
+| `.github/workflows/desktop-release.yml` | Optional runtime configuration, build diagnostics and manual release dispatch. |
 | `.github/workflows/recover-runtime-payloads.yml` | New: recovers and verifies the Git LFS runtime payloads through the batch API. |
 

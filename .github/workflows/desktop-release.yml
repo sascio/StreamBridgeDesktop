@@ -63,7 +63,9 @@ jobs:
           VERSION_FILE: composeApp/Configuration/DesktopVersion.properties
           VERSION_KEY: VERSION_NAME
           VERSION_BUILD_KEY: VERSION_CODE
-          VERSION_FIRST_PARENT: "true"
+          # The imported version history is on the PR side of the merge, not
+          # the first-parent history of the formerly README-only main branch.
+          VERSION_FIRST_PARENT: "false"
         run: ./scripts/release-metadata.sh "${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
 
       - name: Validate release state
@@ -1092,5 +1094,9 @@ jobs:
           )
           if [[ "${RELEASE_MODE}" == "draft" ]]; then
             release_args+=(--draft)
+          fi
+          # A version with a SemVer suffix (including 0.x alpha) is not stable.
+          if [[ "${RELEASE_VERSION}" == *-* ]]; then
+            release_args+=(--prerelease)
           fi
           gh release create --repo "${GITHUB_REPOSITORY}" "${release_args[@]}" "${release_assets[@]}"
