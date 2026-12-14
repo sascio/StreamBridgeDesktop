@@ -1,6 +1,12 @@
 name: Build Desktop Release
 
 on:
+  # TEMPORARY branch trigger, removed before merge: lets the release pipeline be
+  # exercised end to end from the feature branch, because workflow_dispatch is
+  # only available for workflows that already exist on the default branch.
+  push:
+    branches:
+      - arena/655430b5-streambridgedesktop
   workflow_dispatch:
     inputs:
       mode:
@@ -143,7 +149,7 @@ jobs:
 
   macos:
     name: macOS ${{ matrix.arch }}
-    if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'macos')
+    if: inputs.mode != 'dry-run' && (inputs.target == '' || inputs.target == 'all' || inputs.target == 'macos')
     needs: metadata
     runs-on: ${{ matrix.runner }}
     environment: desktop-release
@@ -393,7 +399,7 @@ jobs:
 
   windows:
     name: Windows x64
-    if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'windows')
+    if: inputs.mode != 'dry-run' && (inputs.target == '' || inputs.target == 'all' || inputs.target == 'windows')
     needs: metadata
     runs-on: windows-2022
     environment: desktop-release
@@ -605,7 +611,7 @@ jobs:
 
   linux_flatpak:
     name: Linux x64 - Flatpak
-    if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'linux')
+    if: inputs.mode != 'dry-run' && (inputs.target == '' || inputs.target == 'all' || inputs.target == 'linux')
     needs: metadata
     runs-on: ubuntu-latest
     environment: desktop-release
@@ -738,7 +744,7 @@ jobs:
 
   linux_deb:
     name: Linux x64 - DEB
-    if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'linux')
+    if: inputs.mode != 'dry-run' && (inputs.target == '' || inputs.target == 'all' || inputs.target == 'linux')
     needs:
       - metadata
     runs-on: ubuntu-latest
@@ -821,7 +827,7 @@ jobs:
 
   linux_rpm:
     name: Linux x64 - RPM
-    if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'linux')
+    if: inputs.mode != 'dry-run' && (inputs.target == '' || inputs.target == 'all' || inputs.target == 'linux')
     needs:
       - metadata
     runs-on: ubuntu-latest
@@ -904,7 +910,7 @@ jobs:
 
   linux_appimage:
     name: Linux x64 - AppImage
-    if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'linux')
+    if: inputs.mode != 'dry-run' && (inputs.target == '' || inputs.target == 'all' || inputs.target == 'linux')
     needs:
       - metadata
     runs-on: ubuntu-latest
@@ -1041,7 +1047,8 @@ jobs:
 
   release:
     name: Create ${{ inputs.mode }} release
-    if: inputs.mode != 'build-only' && inputs.mode != 'dry-run' && inputs.target == 'all'
+    # Only a manual dispatch may create a release; a branch push only builds.
+    if: github.event_name == 'workflow_dispatch' && inputs.mode != 'build-only' && inputs.mode != 'dry-run' && (inputs.target == '' || inputs.target == 'all')
     needs:
       - metadata
       - macos
