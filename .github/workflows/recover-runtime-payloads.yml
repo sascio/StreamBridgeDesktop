@@ -182,27 +182,46 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, subprocess, urllib.request
+          import json, os, sys, urllib.request
+
           objects = json.load(open("lfs-objects.json"))
-          body = json.dumps({
-              "operation": "download",
-              "transfers": ["basic"],
-              "objects": [{"oid": o["oid"], "size": o["size"]} for o in objects],
-          }).encode()
           repo = os.environ["GITHUB_REPOSITORY"]
           url = f"https://github.com/{repo}.git/info/lfs/objects/batch"
-          req = urllib.request.Request(url, data=body, headers={
-              "Accept": "application/vnd.git-lfs+json",
-              "Content-Type": "application/vnd.git-lfs+json",
-          })
-          with urllib.request.urlopen(req, timeout=60) as response:
-              payload = json.load(response)
-          failed = [o for o in payload.get("objects", []) if "error" in o]
-          print(f"{len(payload.get('objects', [])) - len(failed)}/{len(objects)} objects now downloadable")
-          for f in failed[:10]:
-              print("  still missing:", f["oid"][:12], f.get("error"))
+
+          def batch(chunk):
+              body = json.dumps({
+                  "operation": "download",
+                  "transfers": ["basic"],
+                  "objects": [{"oid": o["oid"], "size": o["size"]} for o in chunk],
+              }).encode()
+              req = urllib.request.Request(url, data=body, headers={
+                  "Accept": "application/vnd.git-lfs+json",
+                  "Content-Type": "application/vnd.git-lfs+json",
+              })
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return json.load(r).get("objects", [])
+
+          entries = []
+          for i in range(0, len(objects), 50):
+              entries.extend(batch(objects[i:i + 50]))
+
+          by_oid = {e.get("oid"): e for e in entries}
+          failed = []
+          for o in objects:
+              entry = by_oid.get(o["oid"])
+              if entry is None:
+                  failed.append((o["oid"], "not returned by the batch endpoint"))
+              elif "error" in entry:
+                  failed.append((o["oid"], entry["error"]))
+              elif not (entry.get("actions") or {}).get("download"):
+                  failed.append((o["oid"], "no download action"))
+
+          print(f"{len(objects) - len(failed)}/{len(objects)} objects are downloadable from this repository")
+          for oid, why in failed[:10]:
+              print(f"  still missing: {oid[:16]} ({why})")
+              print(f"::warning title=lfs-not-served::{oid} {why}")
           if failed:
-              raise SystemExit(1)
+              sys.exit(1)
           PY
 
       - name: Summarise
