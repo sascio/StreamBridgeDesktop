@@ -484,7 +484,17 @@ jobs:
 
       - name: Build the MSI
         if: env.WINDOWS_RUNTIME_MISSING == ''
-        run: ./gradlew :composeApp:packageReleaseMsi -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :composeApp:packageReleaseMsi \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-msi.log
+
+      - name: Report MSI diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-msi.log
 
       - name: Upload the MSI
         if: env.WINDOWS_RUNTIME_MISSING == ''
