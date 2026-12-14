@@ -281,6 +281,7 @@ jobs:
         env:
           MACOS_ARCH: ${{ matrix.arch }}
         run: |
+          set -o pipefail
           ./gradlew \
             :composeApp:notarizeReleaseDmgWithKeychain \
             :desktopSentry:sentryUploadSourceBundleJava \
@@ -288,7 +289,7 @@ jobs:
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache \
             --no-daemon \
-            --stacktrace
+            --stacktrace 2>&1 | tee build-step.log
 
       - name: Build unsigned DMG
         if: env.MACOS_NOTARIZATION_ENABLED != 'true'
@@ -297,6 +298,7 @@ jobs:
           STREAMBRIDGE_MACOS_NOTARY_KEYCHAIN_PROFILE: ''
           STREAMBRIDGE_MACOS_SIGNING_IDENTITY: ''
         run: |
+          set -o pipefail
           ./gradlew \
             :composeApp:packageReleaseDmg \
             :desktopSentry:sentryUploadSourceBundleJava \
@@ -304,7 +306,11 @@ jobs:
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache \
             --no-daemon \
-            --stacktrace
+            --stacktrace 2>&1 | tee build-dmg-${MACOS_ARCH}.log
+
+      - name: Report DMG diagnostics
+        if: failure()
+        run: bash scripts/ci/annotate-build-failure.sh build-dmg-${{ matrix.arch }}.log || true
 
       - name: Verify notarized DMG
         if: env.MACOS_NOTARIZATION_ENABLED == 'true'
@@ -426,7 +432,16 @@ jobs:
             "-Pcompose.desktop.packaging.checkJdkVendor=false" `
             --no-configuration-cache `
             --no-daemon `
-            --stacktrace
+            --stacktrace 2>&1 | Tee-Object -FilePath build-msi.log
+          if ($LASTEXITCODE -ne 0) {
+            bash scripts/ci/annotate-build-failure.sh build-msi.log
+            exit $LASTEXITCODE
+          }
+
+      - name: Report MSI diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-msi.log || true
 
       - name: Verify MSI
         shell: pwsh
@@ -572,13 +587,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          set -o pipefail
           ./gradlew \
             :composeApp:createReleaseDistributable \
             :desktopSentry:sentryUploadSourceBundleJava \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache \
             --no-daemon \
-            --stacktrace
+            --stacktrace 2>&1 | tee build-step.log
 
           app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/StreamBridge"
           if [[ ! -d "${app_root}" ]]; then
@@ -706,13 +722,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          set -o pipefail
           ./gradlew \
             :composeApp:packageReleaseDeb \
             :desktopSentry:sentryUploadSourceBundleJava \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache \
             --no-daemon \
-            --stacktrace
+            --stacktrace 2>&1 | tee build-step.log
 
           deb_dir="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/deb"
           if [[ ! -d "${deb_dir}" ]]; then
@@ -789,13 +806,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          set -o pipefail
           ./gradlew \
             :composeApp:packageReleaseRpm \
             :desktopSentry:sentryUploadSourceBundleJava \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache \
             --no-daemon \
-            --stacktrace
+            --stacktrace 2>&1 | tee build-step.log
 
           rpm_dir="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/rpm"
           if [[ ! -d "${rpm_dir}" ]]; then
@@ -901,13 +919,14 @@ jobs:
             export APPIMAGE_UPDATE_INFORMATION="${update_information}"
           fi
 
+          set -o pipefail
           ./gradlew \
             :composeApp:packageReleaseAppImage \
             :desktopSentry:sentryUploadSourceBundleJava \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache \
             --no-daemon \
-            --stacktrace
+            --stacktrace 2>&1 | tee build-step.log
 
           appimage_dir="${GITHUB_WORKSPACE}/composeApp/build/compose/release-appimages"
           if [[ ! -d "${appimage_dir}" ]]; then
