@@ -29,7 +29,10 @@ clean_path() {
     if [[ -n "$workspace" && "$p" == "$workspace"/* ]]; then
         p="${p#"$workspace"/}"
     fi
+    # Normalise Windows separators, then drop any CI checkout prefix.
+    p="${p//\\//}"
     p="${p#*/work/*/*/}"
+    p="${p#*StreamBridgeDesktop/StreamBridgeDesktop/}"
     printf '%s' "$p"
 }
 
@@ -79,6 +82,19 @@ grep -E '^[^:]+\.(c|cc|cpp|mm|h|hpp):[0-9]+:[0-9]+: (error|fatal error):' "$log"
         col="${rest%%:*}"
         rest="${rest#"$col":}"
         emit error "$(clean_path "$file")" "$line" "$col" "${rest# }"
+    done >>"$tmp"
+
+# 2b. MSVC diagnostics: file.cpp(123,45): error C2065: ...
+grep -E '^[^ ]+\.(cpp|cc|c|h|hpp)\([0-9]+(,[0-9]+)?\): (error|fatal error)' "$log" 2>/dev/null |
+    head -n "$limit" | while IFS= read -r entry; do
+        file="${entry%%(*}"
+        rest="${entry#"$file"}"
+        inner="${rest#(}"; inner="${inner%%)*}"
+        msg="${rest#*): }"
+        [[ "$msg" == "$rest" ]] && msg="${rest#*) }"
+        line="${inner%%,*}"; col=""
+        [[ "$inner" == *,* ]] && col="${inner#*,}"
+        emit error "$(clean_path "$file")" "$line" "$col" "$msg"
     done >>"$tmp"
 
 # 3. Everything else that explains a failure, without file positions.

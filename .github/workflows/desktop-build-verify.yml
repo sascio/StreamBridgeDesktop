@@ -442,15 +442,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Compile the Windows player bridge
-        if: env.WINDOWS_RUNTIME_MISSING != ''
         shell: pwsh
         run: |
-          # :desktopJar is what compiles player_bridge.cpp with MSVC. It is attempted
-          # even without the libmpv payload so the C++ side is still verified; any
-          # compile or link error is real and must fail the job.
+          # :desktopJar is the task that compiles player_bridge.cpp with MSVC, so the
+          # C++ bridge is verified here as well as the Kotlin sources below.
           & .\gradlew.bat :composeApp:desktopJar `
             "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
-            --no-configuration-cache --no-daemon --stacktrace
+            --no-configuration-cache --no-daemon --stacktrace 2>&1 |
+            Tee-Object -FilePath build-bridge.log
+          if ($LASTEXITCODE -ne 0) {
+            bash scripts/ci/annotate-build-failure.sh build-bridge.log
+            exit $LASTEXITCODE
+          }
 
       - name: Compile desktop targets
         shell: bash

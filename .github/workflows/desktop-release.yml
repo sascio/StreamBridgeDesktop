@@ -189,6 +189,29 @@ jobs:
 
       - name: Configure desktop runtime
         run: |
+          if [[ "${MACOS_NOTARIZATION_ENABLED}" == "true" ]]; then
+            required_values=(
+              MACOS_CERTIFICATE_P12_BASE64
+              MACOS_CERTIFICATE_PASSWORD
+              MACOS_CERTIFICATE_SHA256
+              MACOS_NOTARY_APPLE_ID
+              MACOS_NOTARY_APP_PASSWORD
+              MACOS_NOTARY_TEAM_ID
+              STREAMBRIDGE_MACOS_NOTARY_KEYCHAIN_PROFILE
+              STREAMBRIDGE_MACOS_SIGNING_IDENTITY
+            )
+            missing=()
+            for value_name in "${required_values[@]}"; do
+              if [[ -z "${!value_name:-}" ]]; then
+                missing+=("${value_name}")
+              fi
+            done
+            if (( ${#missing[@]} > 0 )); then
+              printf 'Notarization is enabled but these values are missing: %s\n' "${missing[*]}" >&2
+              exit 1
+            fi
+          fi
+          bash ./scripts/linux/configure-desktop-runtime.sh
           required_values=(
             LOCAL_PROPERTIES_BASE64
             SENTRY_AUTH_TOKEN
@@ -411,6 +434,7 @@ jobs:
       - name: Configure desktop runtime
         shell: bash
         run: |
+          bash ./scripts/linux/configure-desktop-runtime.sh
           missing=()
           required_values=(
             LOCAL_PROPERTIES_BASE64
