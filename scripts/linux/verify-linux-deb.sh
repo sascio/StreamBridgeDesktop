@@ -26,11 +26,15 @@ if [[ ! -f "$deb" ]]; then
     exit 1
 fi
 
-expected_maintainer="sascio@users.noreply.github.com"
+# jpackage writes the Maintainer as the conventional "Name <email>" form, so
+# accept either that or the bare address, but never a different address.
+expected_maintainer_email="sascio@users.noreply.github.com"
+expected_maintainer_name="StreamBridge"
 maintainer="$(dpkg-deb -f "$deb" Maintainer)"
-if [[ "$maintainer" != "$expected_maintainer" ]]; then
+if [[ "$maintainer" != "$expected_maintainer_email" &&
+      ! "$maintainer" =~ ^${expected_maintainer_name}[[:space:]]*\<${expected_maintainer_email}\>$ ]]; then
     echo "Unexpected Maintainer: '$maintainer'" >&2
-    echo "Expected: '$expected_maintainer'" >&2
+    echo "Expected: '$expected_maintainer_name <$expected_maintainer_email>'" >&2
     exit 1
 fi
 
