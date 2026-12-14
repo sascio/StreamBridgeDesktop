@@ -91,135 +91,70 @@ jobs:
           echo "### Expected payload" >> "$GITHUB_STEP_SUMMARY"
           python3 -c "import json; objs = json.load(open('lfs-objects.json')); print('- %d LFS objects, %d bytes' % (len(objs), sum(o['size'] for o in objs)))" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Probe the Windows libmpv object across upstream refs
+      - name: Fetch every object from upstream by OID
         env:
           UPSTREAM_REPOSITORY: ${{ inputs.upstream_repository || 'NuvioMedia/NuvioDesktop' }}
-          UPSTREAM_OID: 07c68bb211f23a218ded0a36eb12207dc3aeb44e5318ffca6ce9dcc7c3173906
-          UPSTREAM_SIZE: "115320296"
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, subprocess, urllib.request
+          import hashlib, json, os, pathlib, sys, urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+
           repo = os.environ["UPSTREAM_REPOSITORY"]
-          oid = os.environ["UPSTREAM_OID"]
-          size = int(os.environ["UPSTREAM_SIZE"])
-
-          def probe(anon: bool):
-              body = json.dumps({"operation": "download", "transfers": ["basic"],
-                                 "objects": [{"oid": oid, "size": size}]}).encode()
-              url = f"https://github.com/{repo}.git/info/lfs/objects/batch"
-              headers = {"Accept": "application/vnd.git-lfs+json",
-                         "Content-Type": "application/vnd.git-lfs+json"}
-              if not anon:
-                  headers["Authorization"] = f"Bearer {os.environ.get('GITHUB_TOKEN','')}"
-              req = urllib.request.Request(url, data=body, headers=headers)
-              try:
-                  with urllib.request.urlopen(req, timeout=45) as r:
-                      return json.load(r)
-              except Exception as exc:
-                  return {"transport_error": str(exc)}
-
-          anon = probe(True)
-          print("anonymous:", json.dumps(anon)[:400])
-          obj = (anon.get("objects") or [{}])[0]
-          if "actions" in obj:
-              print("::notice title=lfs::libmpv-2.dll IS downloadable anonymously")
-          elif "error" in obj:
-              print(f"::warning title=lfs::libmpv-2.dll upstream reports {obj['error']}")
-          else:
-              print("::warning title=lfs::libmpv-2.dll probe gave no verdict")
-
-          # Which refs carry this path at all?
-          for ref in ("Dev", "main", "master", "HEAD"):
-              out = subprocess.run(["git", "ls-remote", "--heads", "--tags",
-                                    f"https://github.com/{repo}.git", ref],
-                                   capture_output=True, text=True)
-              print(f"ref {ref}: {out.stdout.strip()[:80] or 'absent'}")
-          PY
-
-      - name: Fetch the objects from upstream
-        env:
-          UPSTREAM_REPOSITORY: ${{ inputs.upstream_repository || 'NuvioMedia/NuvioDesktop' }}
-          UPSTREAM_REF: ${{ inputs.upstream_ref || '1ece6d7ae5dbda29d0ab05952375692a56d81078' }}
-        run: |
-          set -euo pipefail
-          upstream_url="https://github.com/${UPSTREAM_REPOSITORY}.git"
-          echo "upstream: ${upstream_url} @ ${UPSTREAM_REF}"
-
-          # Deliberately anonymous: the workflow token belongs to this repository,
-          # has no rights over upstream, and the LFS batch endpoint rejects a token
-          # that does not match the repository being called.
-          rm -rf /tmp/upstream && mkdir -p /tmp/upstream && cd /tmp/upstream
-          git init --quiet
-          git remote add up "${upstream_url}"
-          git config remote.up.lfpfetch true
-          git config lfs.fetchinclude "composeApp/src/desktopMain/native/windows/runtime/**"
-          git config --add lfs.fetchinclude "composeApp/src/desktopMain/native/macos/runtime/**"
-
-          if ! env -u GITHUB_TOKEN -u GH_TOKEN \
-              git -c credential.helper= fetch --quiet --depth 1 up "${UPSTREAM_REF}" 2>fetch.err; then
-            echo "::error title=Upstream fetch failed::$(tail -3 fetch.err | tr '\n' ' ')"
-            exit 1
-          fi
-          git checkout --quiet FETCH_HEAD
-
-          # Now that the commit is in the tree, ask LFS for exactly those paths.
-          env -u GITHUB_TOKEN -u GH_TOKEN \
-            git -c credential.helper= lfs fetch --include="composeApp/src/desktopMain/native/windows/runtime/**" \
-              --include="composeApp/src/desktopMain/native/macos/runtime/**" 2>&1 | tail -8 || true
-
-          echo "--- diagnostics ---"
-          echo "pointers in the upstream checkout:"
-          find composeApp/src/desktopMain/native -name "*.dll" -o -name "*.dylib" 2>/dev/null | wc -l
-          echo "objects in the upstream LFS store: $(find .git/lfs/objects -type f 2>/dev/null | wc -l)"
-          echo "incomplete objects: $(find .git/lfs/incomplete -type f 2>/dev/null | wc -l)"
-          echo "sample pointer still un-smudged:"
-          head -3 composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll 2>/dev/null || echo "  (file absent at this ref)"
-          echo "upstream oid for libmpv-2.dll:"
-          git lfs pointer --file composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll 2>/dev/null | head -4 || true
-
-          # The job log lives on blob storage; annotations come back through the API.
-          while IFS= read -r line; do echo "::notice title=lfs::${line:0:900}"; done <<<"$(
-            echo "lfs objects in store: $(find .git/lfs/objects -type f 2>/dev/null | wc -l)"
-            echo "incomplete: $(find .git/lfs/incomplete -type f 2>/dev/null | wc -l)"
-            git lfs env 2>/dev/null | head -8
-          )"
-
-      - name: Verify every object by sha256
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import hashlib, json, pathlib, shutil, sys
           objects = json.load(open("lfs-objects.json"))
-          store = pathlib.Path("/tmp/upstream/.git/lfs/objects")
-          out = pathlib.Path("recovered")
-          out.mkdir(exist_ok=True)
-          missing, bad, ok = [], [], []
-          for o in objects:
-              oid = o["oid"]
-              candidate = store / oid[0:2] / oid[2:4] / oid
-              if not candidate.is_file():
-                  missing.append(o["path"])
-                  continue
-              data = candidate.read_bytes()
-              digest = hashlib.sha256(data).hexdigest()
-              if digest != oid or len(data) != o["size"]:
-                  bad.append(f"{o['path']} (sha {digest[:12]}, {len(data)} bytes)")
-                  continue
+          out = pathlib.Path("recovered"); out.mkdir(exist_ok=True)
+          batch_url = f"https://github.com/{repo}.git/info/lfs/objects/batch"
+          base_headers = {"Accept": "application/vnd.git-lfs+json",
+                          "Content-Type": "application/vnd.git-lfs+json"}
+
+          def batch(chunk):
+              body = json.dumps({"operation": "download", "transfers": ["basic"],
+                                 "objects": [{"oid": o["oid"], "size": o["size"]} for o in chunk]}).encode()
+              req = urllib.request.Request(batch_url, data=body, headers=base_headers)
+              with urllib.request.urlopen(req, timeout=120) as response:
+                  return json.load(response).get("objects", [])
+
+          def download(entry):
+              oid = entry["oid"]
               target = out / oid
-              shutil.copyfile(candidate, target)
-              ok.append(o["path"])
-          print(f"verified: {len(ok)}, missing: {len(missing)}, corrupt: {len(bad)}")
-          for m in missing[:10]:
-              print("  missing:", m)
-          for b in bad[:10]:
-              print("  corrupt:", b)
-          pathlib.Path("verify.json").write_text(json.dumps({
-              "ok": ok, "missing": missing, "bad": bad,
-          }, indent=2))
-          if missing or bad:
-              print(f"::error title=Payload incomplete::{len(missing)} missing, {len(bad)} corrupt")
-              sys.exit(1)
+              if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == oid:
+                  return "cached", oid
+              action = (entry.get("actions") or {}).get("download")
+              if not action:
+                  return "unavailable", oid
+              req = urllib.request.Request(action["href"], headers=action.get("header") or {})
+              with urllib.request.urlopen(req, timeout=300) as response:
+                  data = response.read()
+              if len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != oid:
+                  return "corrupt", oid
+              target.write_bytes(data)
+              return "downloaded", oid
+
+          chunks = [objects[i:i + 50] for i in range(0, len(objects), 50)]
+          entries = []
+          for chunk in chunks:
+              entries.extend(batch(chunk))
+
+          print(f"batch returned {len(entries)} entries for {len(objects)} objects")
+          results = []
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              for status, oid in pool.map(download, entries):
+                  results.append((status, oid))
+                  if status != "downloaded":
+                      print(f"  {status}: {oid[:16]}")
+
+          counts = {}
+          for status, _ in results:
+              counts[status] = counts.get(status, 0) + 1
+          print("summary:", counts)
+          total = sum(p.stat().st_size for p in out.iterdir())
+          print(f"payload on disk: {total} bytes")
+          for status in ("unavailable", "corrupt"):
+              for s, oid in results:
+                  if s == status:
+                      print(f"::warning title=lfs-{status}::{oid}")
+          if counts.get("unavailable") or counts.get("corrupt"):
+              raise SystemExit(1)
           PY
 
       - name: Push the verified objects to this repository
@@ -276,6 +211,6 @@ jobs:
           {
             echo "### LFS recovery"
             echo '```'
-            python3 -c "import json, pathlib; p = pathlib.Path('verify.json'); print(('verified %d, missing %d, corrupt %d' % tuple(len(json.load(open(p))[k]) for k in ('ok','missing','bad'))) if p.exists() else 'verification did not run')"
+            python3 -c "import pathlib; out = pathlib.Path('recovered'); files = list(out.iterdir()) if out.is_dir() else []; print('verified objects on disk: %d, %d bytes' % (len(files), sum(f.stat().st_size for f in files)))"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
