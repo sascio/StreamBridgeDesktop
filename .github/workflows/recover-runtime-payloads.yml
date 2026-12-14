@@ -12,12 +12,8 @@ name: Recover Native Runtime Payloads
 # does not hash to the expected value, so a bad payload can never be committed.
 
 on:
-  # Temporary: allows the workflow to run from the feature branch while it is being
-  # brought up, because GitHub only dispatches workflows that exist on the default
-  # branch. It is removed again once the payloads are in place.
-  push:
-    branches: [arena/655430b5-streambridgedesktop]
-    paths: [.github/workflows/recover-runtime-payloads.yml]
+  # Manual only: re-run this to repair the runtime payloads on a fresh clone or a
+  # new machine. It is idempotent and verifies every object it touches.
   workflow_dispatch:
     inputs:
       upstream_repository:
@@ -158,7 +154,7 @@ jobs:
           PY
 
       - name: Push the verified objects to this repository
-        if: inputs.push || github.event_name == 'push'
+        if: inputs.push
         run: |
           set -euo pipefail
           # Copy the verified objects into this repository's LFS store, keyed by
@@ -178,7 +174,7 @@ jobs:
           git lfs push --object-id origin $(python3 -c "import json; print(' '.join(o['oid'] for o in json.load(open('lfs-objects.json'))))") 2>&1 | tail -20
 
       - name: Confirm the objects are served by this repository
-        if: inputs.push || github.event_name == 'push'
+        if: inputs.push
         run: |
           set -euo pipefail
           python3 - <<'PY'
