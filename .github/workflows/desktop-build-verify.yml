@@ -460,7 +460,7 @@ jobs:
           ./gradlew :composeApp:createReleaseDistributable \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache --no-daemon --stacktrace 2>&1 | tee build-flatpak.log
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder desktop-file-utils
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder desktop-file-utils elfutils
           sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           sudo flatpak install -y --system flathub org.gnome.Platform//50 org.gnome.Sdk//50
           app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/StreamBridge"

@@ -160,7 +160,7 @@ jobs:
           - runner: macos-15-intel
             arch: x86_64
     env:
-      MACOS_NOTARIZATION_ENABLED: 'false'
+      MACOS_NOTARIZATION_ENABLED: ${{ vars.STREAMBRIDGE_MACOS_NOTARIZATION_ENABLED || 'false' }}
       LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
       MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -168,10 +168,12 @@ jobs:
       MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
       MACOS_NOTARY_APP_PASSWORD: ${{ secrets.MACOS_NOTARY_APP_PASSWORD }}
       MACOS_NOTARY_TEAM_ID: ${{ vars.MACOS_NOTARY_TEAM_ID }}
-      STREAMBRIDGE_MACOS_NOTARY_KEYCHAIN_PROFILE: ${{ vars.MACOS_NOTARY_PROFILE }}
-      STREAMBRIDGE_MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+      NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE: ${{ vars.MACOS_NOTARY_PROFILE }}
+      NUVIO_MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
 
     steps:
       - name: Check out release source
@@ -196,6 +198,10 @@ jobs:
           # Signing is optional: an unsigned DMG is still a distributable build.
           # Only fail when notarization was explicitly requested and its inputs
           # are absent, because that combination would silently ship unsigned.
+          if [[ "${MACOS_NOTARIZATION_ENABLED}" != "true" && "${MACOS_NOTARIZATION_ENABLED}" != "false" ]]; then
+            echo "STREAMBRIDGE_MACOS_NOTARIZATION_ENABLED must be true or false." >&2
+            exit 1
+          fi
           if [[ "${MACOS_NOTARIZATION_ENABLED}" == "true" ]]; then
             required_values=(
               MACOS_CERTIFICATE_P12_BASE64
@@ -204,6 +210,8 @@ jobs:
               MACOS_NOTARY_APPLE_ID
               MACOS_NOTARY_APP_PASSWORD
               MACOS_NOTARY_TEAM_ID
+              NUVIO_MACOS_SIGNING_IDENTITY
+              NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE
             )
             missing=()
             for value_name in "${required_values[@]}"; do
@@ -262,10 +270,10 @@ jobs:
             "${keychain_path}"
           security list-keychains -d user -s "${keychain_path}"
           security find-identity -v -p codesigning "${keychain_path}" \
-            | grep -F "${STREAMBRIDGE_MACOS_SIGNING_IDENTITY}"
+            | grep -F "${NUVIO_MACOS_SIGNING_IDENTITY}"
 
           xcrun notarytool store-credentials \
-            "${STREAMBRIDGE_MACOS_NOTARY_KEYCHAIN_PROFILE}" \
+            "${NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE}" \
             --apple-id "${MACOS_NOTARY_APPLE_ID}" \
             --team-id "${MACOS_NOTARY_TEAM_ID}" \
             --password "${MACOS_NOTARY_APP_PASSWORD}" \
@@ -293,8 +301,8 @@ jobs:
         if: env.MACOS_NOTARIZATION_ENABLED != 'true'
         env:
           MACOS_ARCH: ${{ matrix.arch }}
-          STREAMBRIDGE_MACOS_NOTARY_KEYCHAIN_PROFILE: ''
-          STREAMBRIDGE_MACOS_SIGNING_IDENTITY: ''
+          NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE: ''
+          NUVIO_MACOS_SIGNING_IDENTITY: ''
         run: |
           set -o pipefail
           ./gradlew \
@@ -435,9 +443,10 @@ jobs:
             --no-configuration-cache `
             --no-daemon `
             --stacktrace 2>&1 | Tee-Object -FilePath build-msi.log
-          if ($LASTEXITCODE -ne 0) {
+          $gradleExitCode = $LASTEXITCODE
+          if ($gradleExitCode -ne 0) {
             bash scripts/ci/annotate-build-failure.sh build-msi.log
-            exit $LASTEXITCODE
+            exit $gradleExitCode
           }
 
       - name: Report MSI diagnostics
@@ -622,7 +631,7 @@ jobs:
       - name: Install Flatpak toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder desktop-file-utils
+          sudo apt-get install -y flatpak flatpak-builder desktop-file-utils elfutils
 
           sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           sudo flatpak install -y --system flathub org.gnome.Platform//50 org.gnome.Sdk//50
