@@ -171,11 +171,12 @@ jobs:
           }
 
           # AWT creates several top-level windows (a 10x10 stub carrying the app name,
-          # focus proxies and the real content window). Pick the largest one.
+          # focus proxies and the real content window). Pick the largest titled
+          # StreamBridge window; Openbox itself also owns a full-screen window.
           find_main_window() {
             main_id=""; main_area=0; main_name=""
             : > smoke/windows.txt
-            for id in $(xdotool search --name "." 2>/dev/null || true); do
+            for id in $(xdotool search --name "StreamBridge" 2>/dev/null || true); do
               name="$(xdotool getwindowname "$id" 2>/dev/null || true)"
               geo="$(xdotool getwindowgeometry "$id" 2>/dev/null | tr '\n' ' ' || true)"
               printf '%s\t%s\t%s\n' "$id" "$name" "$geo" >> smoke/windows.txt
@@ -268,6 +269,10 @@ jobs:
             find_main_window
             capture smoke/player
             player_window="$(cat smoke/main-window-name.txt)"
+            if [[ "$player_window" != *"Player Smoke"* ]]; then
+              player_alive=no
+              echo "Player smoke mode window was not found." >&2
+            fi
             grep -iE "mpv|player_bridge|WebKit" smoke/app-player.err.log 2>/dev/null | head -40 > smoke/player-bridge.log || true
             kill "$app_pid" 2>/dev/null || true
             wait "$app_pid" 2>/dev/null || true
