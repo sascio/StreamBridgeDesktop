@@ -3,6 +3,10 @@ name: Build Desktop Release
 # configure-desktop-runtime.sh handles the NUVIO_SUPABASE_URL build-contract key.
 
 on:
+  # Temporary branch-only build verification. Pushes normalize to build-only;
+  # the release job is never run on this event. Remove after verification.
+  push:
+    branches: [arena/655430b5-streambridgedesktop]
   workflow_dispatch:
     inputs:
       mode:
