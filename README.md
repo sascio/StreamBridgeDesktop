@@ -104,7 +104,7 @@ Every repository secret is optional: without them the build is unsigned and uses
 the compiled-in backend defaults. `STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64`
 overrides the backend and service credentials, and the macOS signing/notarization
 values are only required when notarization is explicitly switched on. See
-[`UPSTREAM-BASELINE.md`](./UPSTREAM-BASELINE.md#release-prerequisites).
+[`RELEASE-SIGNING-AUDIT.md`](./RELEASE-SIGNING-AUDIT.md).
 
 The app is built with Kotlin Multiplatform and Compose Multiplatform.
 

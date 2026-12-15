@@ -97,15 +97,11 @@ jobs:
               exit 1
             fi
 
-            unexpected_changes="$(
-              git diff --name-only "${CURRENT_BUMP}..${RELEASE_COMMIT}" \
-                | grep -Ev '^(\.github/workflows/desktop-release\.yml|scripts/(generate-release-notes|release-metadata)\.sh)$' \
-                || true
-            )"
-            if [[ -n "${unexpected_changes}" ]]; then
-              echo "The desktop version bump must be the final application change before release." >&2
-              echo "Unexpected files changed after the bump:" >&2
-              echo "${unexpected_changes}" >&2
+            # A release may include fixes after the version bump. Require that
+            # bump to be in the release history and include subsequent commits
+            # in the release notes rather than silently omitting them.
+            if ! git merge-base --is-ancestor "${CURRENT_BUMP}" "${RELEASE_COMMIT}"; then
+              echo "Version bump is not an ancestor of the release commit." >&2
               exit 1
             fi
           fi
@@ -114,12 +110,12 @@ jobs:
         if: (inputs.mode || 'build-only') != 'build-only'
         env:
           PREVIOUS_BUMP: ${{ steps.release.outputs.previous_bump }}
-          CURRENT_BUMP: ${{ steps.release.outputs.current_bump }}
+          RELEASE_COMMIT: ${{ steps.release.outputs.release_commit }}
           EXCLUDE_COMMITS: ${{ inputs.exclude_commits }}
         run: |
           ./scripts/generate-release-notes.sh \
             --from "${PREVIOUS_BUMP}" \
-            --to "${CURRENT_BUMP}" \
+            --to "${RELEASE_COMMIT}" \
             --repository "${GITHUB_REPOSITORY}" \
             --repository-history \
             --exclude "${EXCLUDE_COMMITS}" \
@@ -332,6 +328,18 @@ jobs:
           xcrun stapler validate "${dmg_path}"
           codesign --verify --strict --verbose=2 "${dmg_path}"
           spctl --assess --type open --context context:primary-signature --verbose=2 "${dmg_path}"
+          mount_dir="$(mktemp -d "${RUNNER_TEMP}/streambridge-dmg.XXXXXX")"
+          cleanup_mount() { hdiutil detach "${mount_dir}" >/dev/null 2>&1 || true; rmdir "${mount_dir}" 2>/dev/null || true; }
+          trap cleanup_mount EXIT
+          hdiutil attach "${dmg_path}" -readonly -nobrowse -mountpoint "${mount_dir}" >/dev/null
+          app_path="$(find "${mount_dir}" -maxdepth 2 -type d -name '*.app' -print -quit)"
+          if [[ -z "${app_path}" ]]; then echo "No app bundle in signed DMG." >&2; exit 1; fi
+          codesign --verify --deep --strict --verbose=2 "${app_path}"
+          if ! codesign -d --verbose=4 "${app_path}" 2>&1 | grep -E 'flags=.*runtime'; then
+            echo "App bundle is not signed with Hardened Runtime." >&2
+            exit 1
+          fi
+          spctl --assess --type execute --verbose=2 "${app_path}"
 
       - name: Verify unsigned DMG
         if: env.MACOS_NOTARIZATION_ENABLED != 'true'
@@ -380,6 +388,9 @@ jobs:
       # values the source-bundle upload task is skipped instead of failing.
       SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+      STREAMBRIDGE_WINDOWS_SIGNING_ENABLED: ${{ vars.STREAMBRIDGE_WINDOWS_SIGNING_ENABLED || 'false' }}
+      STREAMBRIDGE_WINDOWS_CERT_SHA256: ${{ vars.STREAMBRIDGE_WINDOWS_CERT_SHA256 }}
+      STREAMBRIDGE_WINDOWS_TIMESTAMP_URL: ${{ vars.STREAMBRIDGE_WINDOWS_TIMESTAMP_URL }}
       WEBVIEW2_VERSION: 1.0.4078.44
 
     steps:
@@ -453,6 +464,14 @@ jobs:
         if: failure()
         shell: bash
         run: bash scripts/ci/annotate-build-failure.sh build-msi.log || true
+
+      - name: Optionally sign final MSI
+        shell: pwsh
+        env:
+          STREAMBRIDGE_WINDOWS_PFX_BASE64: ${{ secrets.STREAMBRIDGE_WINDOWS_PFX_BASE64 }}
+          STREAMBRIDGE_WINDOWS_PFX_PASSWORD: ${{ secrets.STREAMBRIDGE_WINDOWS_PFX_PASSWORD }}
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: ./scripts/windows/sign-release-msi.ps1
 
       - name: Verify MSI
         shell: pwsh
@@ -574,6 +593,8 @@ jobs:
       # values the source-bundle upload task is skipped instead of failing.
       SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+      STREAMBRIDGE_LINUX_SIGNING_ENABLED: ${{ vars.STREAMBRIDGE_LINUX_SIGNING_ENABLED || 'false' }}
+      STREAMBRIDGE_LINUX_GPG_FINGERPRINT: ${{ vars.STREAMBRIDGE_LINUX_GPG_FINGERPRINT }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
 
     steps:
@@ -690,11 +711,20 @@ jobs:
           fi
           ls -lh "${flatpak_path}"
 
+      - name: Optionally sign Linux artifact
+        shell: bash
+        env:
+          STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64 }}
+          STREAMBRIDGE_LINUX_GPG_PASSPHRASE: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PASSPHRASE }}
+        run: bash scripts/release/sign-linux-artifact.sh "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.flatpak"
+
       - name: Upload Flatpak
         uses: actions/upload-artifact@v7
         with:
           name: streambridge-desktop-${{ needs.metadata.outputs.version }}-linux-flatpak
-          path: StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.flatpak
+          path: |
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.flatpak
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.flatpak.asc
           if-no-files-found: error
           retention-days: 14
 
@@ -713,6 +743,8 @@ jobs:
       # values the source-bundle upload task is skipped instead of failing.
       SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+      STREAMBRIDGE_LINUX_SIGNING_ENABLED: ${{ vars.STREAMBRIDGE_LINUX_SIGNING_ENABLED || 'false' }}
+      STREAMBRIDGE_LINUX_GPG_FINGERPRINT: ${{ vars.STREAMBRIDGE_LINUX_GPG_FINGERPRINT }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
 
     steps:
@@ -788,11 +820,20 @@ jobs:
           bash ./scripts/linux/verify-linux-deb.sh "${deb_path}"
           ls -lh "${deb_path}"
 
+      - name: Optionally sign Linux artifact
+        shell: bash
+        env:
+          STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64 }}
+          STREAMBRIDGE_LINUX_GPG_PASSPHRASE: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PASSPHRASE }}
+        run: bash scripts/release/sign-linux-artifact.sh "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.deb"
+
       - name: Upload DEB
         uses: actions/upload-artifact@v7
         with:
           name: streambridge-desktop-${{ needs.metadata.outputs.version }}-linux-deb
-          path: StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.deb
+          path: |
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.deb
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.deb.asc
           if-no-files-found: error
           retention-days: 14
 
@@ -811,6 +852,8 @@ jobs:
       # values the source-bundle upload task is skipped instead of failing.
       SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+      STREAMBRIDGE_LINUX_SIGNING_ENABLED: ${{ vars.STREAMBRIDGE_LINUX_SIGNING_ENABLED || 'false' }}
+      STREAMBRIDGE_LINUX_GPG_FINGERPRINT: ${{ vars.STREAMBRIDGE_LINUX_GPG_FINGERPRINT }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
 
     steps:
@@ -876,11 +919,20 @@ jobs:
           bash ./scripts/linux/verify-linux-rpm.sh "${rpm_path}"
           ls -lh "${rpm_path}"
 
+      - name: Optionally sign Linux artifact
+        shell: bash
+        env:
+          STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64 }}
+          STREAMBRIDGE_LINUX_GPG_PASSPHRASE: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PASSPHRASE }}
+        run: bash scripts/release/sign-linux-artifact.sh "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.rpm"
+
       - name: Upload RPM
         uses: actions/upload-artifact@v7
         with:
           name: streambridge-desktop-${{ needs.metadata.outputs.version }}-linux-rpm
-          path: StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.rpm
+          path: |
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.rpm
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.rpm.asc
           if-no-files-found: error
           retention-days: 14
 
@@ -899,6 +951,8 @@ jobs:
       # values the source-bundle upload task is skipped instead of failing.
       SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+      STREAMBRIDGE_LINUX_SIGNING_ENABLED: ${{ vars.STREAMBRIDGE_LINUX_SIGNING_ENABLED || 'false' }}
+      STREAMBRIDGE_LINUX_GPG_FINGERPRINT: ${{ vars.STREAMBRIDGE_LINUX_GPG_FINGERPRINT }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
       APPIMAGE_TOOL_VERSION: 1.9.1
       APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
@@ -1016,6 +1070,13 @@ jobs:
             ls -lh "${zsync_path}"
           fi
 
+      - name: Optionally sign Linux artifact
+        shell: bash
+        env:
+          STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64 }}
+          STREAMBRIDGE_LINUX_GPG_PASSPHRASE: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PASSPHRASE }}
+        run: bash scripts/release/sign-linux-artifact.sh "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+
       - name: Upload AppImage
         uses: actions/upload-artifact@v7
         with:
@@ -1023,6 +1084,7 @@ jobs:
           path: |
             StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.AppImage
             StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.AppImage.zsync
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.AppImage.asc
           if-no-files-found: error
           retention-days: 14
 
@@ -1080,6 +1142,12 @@ jobs:
             printf '%s  %s\n' "${checksum}" "$(basename "${asset}")" >> release/SHA256SUMS.txt
           done
 
+          shopt -s nullglob
+          for signature in release/*.asc; do
+            checksum="$(sha256sum "${signature}" | awk '{print $1}')"
+            printf '%s  %s\n' "${checksum}" "$(basename "${signature}")" >> release/SHA256SUMS.txt
+          done
+          (cd release && sha256sum -c SHA256SUMS.txt)
           cat release/SHA256SUMS.txt >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Create GitHub release
@@ -1095,6 +1163,9 @@ jobs:
             "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage.zsync"
             "release/SHA256SUMS.txt"
           )
+          shopt -s nullglob
+          detached_signatures=(release/*.asc)
+          release_assets+=("${detached_signatures[@]}")
           release_args=(
             "${RELEASE_TAG}"
             --target "${RELEASE_COMMIT}"
