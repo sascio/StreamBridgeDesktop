@@ -262,7 +262,7 @@ jobs:
               -t 30 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac smoke/clip.mp4 || true
           fi
           if [[ -s smoke/clip.mp4 ]]; then
-            launch player "$app_root/bin/StreamBridge" "-Dnuvio.desktop.smokePlayerUrl=file://$PWD/smoke/clip.mp4"
+            launch player env "NUVIO_DESKTOP_SMOKE_PLAYER_URL=file://$PWD/smoke/clip.mp4" "$app_root/bin/StreamBridge"
             sleep 25
             player_alive=no; kill -0 "$app_pid" 2>/dev/null && player_alive=yes
             find_main_window
@@ -356,7 +356,12 @@ jobs:
         if: (inputs.mode || 'smoke') == 'smoke'
         run: |
           set -euo pipefail
-          . <(tr ' ' '\n' < smoke/result.txt)
+          alive=no; title=no; render=no; nav=no; player_alive=no
+          while IFS='=' read -r key value; do
+            case "$key" in
+              alive|title|render|nav|player_alive) printf -v "$key" '%s' "$value" ;;
+            esac
+          done < smoke/result.txt
           if [[ "${alive}" != "yes" ]]; then
             echo "The app exited during the smoke run; see app-stderr.log in the artifact." >&2
             exit 1
