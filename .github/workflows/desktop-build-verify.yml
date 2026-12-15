@@ -143,15 +143,18 @@ jobs:
           retention-days: 7
 
       - name: Launch the app headlessly and capture the window
-        if: (inputs.mode || 'compile') == 'smoke'
+        if: (inputs.mode || 'smoke') == 'smoke'
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool ffmpeg
+          sudo apt-get install -y --no-install-recommends xvfb x11-utils imagemagick xdotool ffmpeg openbox
           app_root="composeApp/build/compose/binaries/main-release/app/StreamBridge"
           mkdir -p smoke
           export DISPLAY=:99
           Xvfb :99 -screen 0 1440x900x24 >smoke/xvfb.log 2>&1 &
           xvfb_pid=$!
+          sleep 2
+          openbox >smoke/openbox.log 2>&1 &
+          wm_pid=$!
           sleep 2
 
           launch() {
@@ -213,9 +216,8 @@ jobs:
           fi
           echo "shell: alive=$alive title=$title_ok render=$render"
 
-          # 2. Navigation: the home screen must respond to real XTest input. There is no
-          #    window manager under bare Xvfb, so activation may fail; the click and the
-          #    un-targeted key events still reach whatever window holds focus.
+          # 2. Probe navigation using real XTest input with a window manager.
+          # A pixel change is only evidence of a response, not feature coverage.
           nav="skipped"
           nav_change="none"
           if [[ "$alive" == "yes" && "$render" == "yes" && -n "$main_id" ]]; then
@@ -282,10 +284,10 @@ jobs:
             echo "player_window=$player_window"
           } > smoke/result.txt
           cat smoke/result.txt
-          kill "$xvfb_pid" 2>/dev/null || true
+          kill "$wm_pid" "$xvfb_pid" 2>/dev/null || true
 
       - name: Publish smoke evidence to the job summary
-        if: always() && (inputs.mode || 'compile') == 'smoke'
+        if: always() && (inputs.mode || 'smoke') == 'smoke'
         run: |
           {
             echo "## Desktop smoke run"
@@ -342,7 +344,7 @@ jobs:
           while IFS= read -r line; do emit "app: $line"; done < <(tail -6 smoke/app-shell.out.log 2>/dev/null)
 
       - name: Upload headless smoke evidence
-        if: (inputs.mode || 'compile') == 'smoke'
+        if: (inputs.mode || 'smoke') == 'smoke'
         uses: actions/upload-artifact@v7
         with:
           name: streambridge-desktop-linux-smoke
@@ -351,7 +353,7 @@ jobs:
           retention-days: 7
 
       - name: Fail if the app did not start
-        if: (inputs.mode || 'compile') == 'smoke'
+        if: (inputs.mode || 'smoke') == 'smoke'
         run: |
           set -euo pipefail
           . <(tr ' ' '\n' < smoke/result.txt)
