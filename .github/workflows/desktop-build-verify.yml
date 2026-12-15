@@ -72,6 +72,9 @@ jobs:
       - name: Verify every resource reference resolves
         run: python3 scripts/rebrand/verify_resources.py
 
+      - name: Test optional Linux signing with a disposable key
+        run: bash scripts/release/test-sign-linux-artifact.sh
+
       - name: Install Linux build dependencies
         run: bash ./scripts/linux/install-desktop-build-dependencies.sh
 
