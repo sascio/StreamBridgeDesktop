@@ -1,0 +1,1182 @@
+name: Build Desktop Release
+
+# configure-desktop-runtime.sh handles the NUVIO_SUPABASE_URL build-contract key.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build artifacts, validate a release, create a draft, or publish
+        required: true
+        type: choice
+        options:
+          - build-only
+          - dry-run
+          - draft
+          - publish
+        default: dry-run
+      target:
+        description: Platforms to build in build-only mode
+        required: true
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+        default: all
+      exclude_commits:
+        description: Optional comma-separated commit hashes to omit from the notes
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    name: ${{ inputs.mode || 'build-only' }} ${{ inputs.target || 'all' }} desktop release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.version }}
+      release_commit: ${{ steps.release.outputs.release_commit }}
+      current_bump: ${{ steps.release.outputs.current_bump }}
+      previous_bump: ${{ steps.release.outputs.previous_bump }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Read release metadata
+        id: release
+        env:
+          VERSION_FILE: composeApp/Configuration/DesktopVersion.properties
+          VERSION_KEY: VERSION_NAME
+          VERSION_BUILD_KEY: VERSION_CODE
+          # The imported version history is on the PR side of the merge, not
+          # the first-parent history of the formerly README-only main branch.
+          VERSION_FIRST_PARENT: "false"
+        run: ./scripts/release-metadata.sh "${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+
+      - name: Validate release state
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.version }}
+          CURRENT_BUMP: ${{ steps.release.outputs.current_bump }}
+          RELEASE_COMMIT: ${{ steps.release.outputs.release_commit }}
+          RELEASE_REF_TYPE: ${{ github.ref_type }}
+          RELEASE_MODE: ${{ (inputs.mode || 'build-only') }}
+          RELEASE_TARGET: ${{ (inputs.target || 'all') }}
+        run: |
+          if [[ "${RELEASE_REF_TYPE}" != "branch" ]]; then
+            echo "Releases must be dispatched from a branch, not ${RELEASE_REF_TYPE}." >&2
+            exit 1
+          fi
+
+          if [[ "${RELEASE_MODE}" != "build-only" && "${RELEASE_TARGET}" != "all" ]]; then
+            echo "Release validation, draft, and publish modes require target=all." >&2
+            exit 1
+          fi
+
+          if [[ "${RELEASE_MODE}" != "build-only" ]]; then
+            if git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}"; then
+              echo "Tag ${RELEASE_TAG} already exists." >&2
+              exit 1
+            fi
+            if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              echo "A GitHub release for ${RELEASE_TAG} already exists." >&2
+              exit 1
+            fi
+
+            # A release may include fixes after the version bump. Require that
+            # bump to be in the release history and include subsequent commits
+            # in the release notes rather than silently omitting them.
+            if ! git merge-base --is-ancestor "${CURRENT_BUMP}" "${RELEASE_COMMIT}"; then
+              echo "Version bump is not an ancestor of the release commit." >&2
+              exit 1
+            fi
+          fi
+
+      - name: Generate repository release notes
+        if: (inputs.mode || 'build-only') != 'build-only'
+        env:
+          PREVIOUS_BUMP: ${{ steps.release.outputs.previous_bump }}
+          RELEASE_COMMIT: ${{ steps.release.outputs.release_commit }}
+          EXCLUDE_COMMITS: ${{ inputs.exclude_commits }}
+        run: |
+          ./scripts/generate-release-notes.sh \
+            --from "${PREVIOUS_BUMP}" \
+            --to "${RELEASE_COMMIT}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --repository-history \
+            --exclude "${EXCLUDE_COMMITS}" \
+            > release-notes.md
+
+          if [[ ! -s release-notes.md ]]; then
+            echo "No desktop repository release-note commits were found." >&2
+            exit 1
+          fi
+
+          {
+            echo "## ${{ steps.release.outputs.version }} desktop release notes"
+            echo
+            cat release-notes.md
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload release notes
+        if: (inputs.mode || 'build-only') != 'build-only'
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-${{ steps.release.outputs.version }}-release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    if: (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'all' || (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'macos'
+    needs: metadata
+    runs-on: ${{ matrix.runner }}
+    environment: desktop-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    env:
+      MACOS_NOTARIZATION_ENABLED: ${{ vars.STREAMBRIDGE_MACOS_NOTARIZATION_ENABLED || 'false' }}
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_CERTIFICATE_SHA256: ${{ vars.MACOS_CERTIFICATE_SHA256 }}
+      MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+      MACOS_NOTARY_APP_PASSWORD: ${{ secrets.MACOS_NOTARY_APP_PASSWORD }}
+      MACOS_NOTARY_TEAM_ID: ${{ vars.MACOS_NOTARY_TEAM_ID }}
+      NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE: ${{ vars.MACOS_NOTARY_PROFILE }}
+      NUVIO_MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v6
+
+      - name: Fetch macOS runtime
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+        run: git lfs pull --include="composeApp/src/desktopMain/native/macos/runtime/${MACOS_ARCH}/**" --exclude=""
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure desktop runtime
+        run: |
+          # Signing is optional: an unsigned DMG is still a distributable build.
+          # Only fail when notarization was explicitly requested and its inputs
+          # are absent, because that combination would silently ship unsigned.
+          if [[ "${MACOS_NOTARIZATION_ENABLED}" != "true" && "${MACOS_NOTARIZATION_ENABLED}" != "false" ]]; then
+            echo "STREAMBRIDGE_MACOS_NOTARIZATION_ENABLED must be true or false." >&2
+            exit 1
+          fi
+          if [[ "${MACOS_NOTARIZATION_ENABLED}" == "true" ]]; then
+            required_values=(
+              MACOS_CERTIFICATE_P12_BASE64
+              MACOS_CERTIFICATE_PASSWORD
+              MACOS_CERTIFICATE_SHA256
+              MACOS_NOTARY_APPLE_ID
+              MACOS_NOTARY_APP_PASSWORD
+              MACOS_NOTARY_TEAM_ID
+              NUVIO_MACOS_SIGNING_IDENTITY
+              NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE
+            )
+            missing=()
+            for value_name in "${required_values[@]}"; do
+              if [[ -z "${!value_name:-}" ]]; then
+                missing+=("${value_name}")
+              fi
+            done
+            if (( ${#missing[@]} > 0 )); then
+              printf 'Notarization is enabled but these values are missing: %s\n' "${missing[*]}" >&2
+              exit 1
+            fi
+          fi
+          bash ./scripts/linux/configure-desktop-runtime.sh
+
+      - name: Configure Apple signing and notarization
+        if: env.MACOS_NOTARIZATION_ENABLED == 'true'
+        run: |
+          certificate_path="${RUNNER_TEMP}/streambridge-release.p12"
+          keychain_path="${RUNNER_TEMP}/streambridge-release.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+
+          printf '%s' "${MACOS_CERTIFICATE_P12_BASE64}" | base64 --decode > "${certificate_path}"
+          chmod 600 "${certificate_path}"
+
+          actual_sha256="$(
+            openssl pkcs12 \
+              -in "${certificate_path}" \
+              -clcerts \
+              -nokeys \
+              -passin env:MACOS_CERTIFICATE_PASSWORD \
+              | openssl x509 -noout -fingerprint -sha256 \
+              | sed -E 's/^.*=//; s/://g' \
+              | tr '[:upper:]' '[:lower:]'
+          )"
+          expected_sha256="$(
+            printf '%s' "${MACOS_CERTIFICATE_SHA256}" \
+              | tr -d ':' \
+              | tr '[:upper:]' '[:lower:]'
+          )"
+          if [[ "${actual_sha256}" != "${expected_sha256}" ]]; then
+            echo "The Apple signing certificate checksum does not match." >&2
+            exit 1
+          fi
+
+          security create-keychain -p "${keychain_password}" "${keychain_path}"
+          security set-keychain-settings -lut 21600 "${keychain_path}"
+          security unlock-keychain -p "${keychain_password}" "${keychain_path}"
+          security import "${certificate_path}" \
+            -k "${keychain_path}" \
+            -P "${MACOS_CERTIFICATE_PASSWORD}" \
+            -T /usr/bin/codesign
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s \
+            -k "${keychain_password}" \
+            "${keychain_path}"
+          security list-keychains -d user -s "${keychain_path}"
+          security find-identity -v -p codesigning "${keychain_path}" \
+            | grep -F "${NUVIO_MACOS_SIGNING_IDENTITY}"
+
+          xcrun notarytool store-credentials \
+            "${NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE}" \
+            --apple-id "${MACOS_NOTARY_APPLE_ID}" \
+            --team-id "${MACOS_NOTARY_TEAM_ID}" \
+            --password "${MACOS_NOTARY_APP_PASSWORD}" \
+            --keychain "${keychain_path}" \
+            --validate
+
+          echo "NUVIO_MACOS_NOTARY_KEYCHAIN_PATH=${keychain_path}" >> "${GITHUB_ENV}"
+
+      - name: Build, sign, and notarize DMG
+        if: env.MACOS_NOTARIZATION_ENABLED == 'true'
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+        run: |
+          set -o pipefail
+          ./gradlew \
+            :composeApp:notarizeReleaseDmgWithKeychain \
+            :desktopSentry:sentryUploadSourceBundleJava \
+            "-Pnuvio.macos.arch=${MACOS_ARCH}" \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace 2>&1 | tee build-step.log
+
+      - name: Build unsigned DMG
+        if: env.MACOS_NOTARIZATION_ENABLED != 'true'
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+          NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE: ''
+          NUVIO_MACOS_SIGNING_IDENTITY: ''
+        run: |
+          set -o pipefail
+          ./gradlew \
+            :composeApp:packageReleaseDmg \
+            :desktopSentry:sentryUploadSourceBundleJava \
+            "-Pnuvio.macos.arch=${MACOS_ARCH}" \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace 2>&1 | tee build-dmg-${MACOS_ARCH}.log
+
+      - name: Report DMG diagnostics
+        if: failure()
+        run: bash scripts/ci/annotate-build-failure.sh build-dmg-${{ matrix.arch }}.log || true
+
+      - name: Verify notarized DMG
+        if: env.MACOS_NOTARIZATION_ENABLED == 'true'
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          dmg_path="composeApp/build/compose/release-dmgs/StreamBridge-Desktop-macOS-${MACOS_ARCH}-${RELEASE_VERSION}.dmg"
+          if [[ ! -f "${dmg_path}" ]]; then
+            echo "Expected DMG was not produced: ${dmg_path}" >&2
+            exit 1
+          fi
+          xcrun stapler validate "${dmg_path}"
+          codesign --verify --strict --verbose=2 "${dmg_path}"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "${dmg_path}"
+          mount_dir="$(mktemp -d "${RUNNER_TEMP}/streambridge-dmg.XXXXXX")"
+          cleanup_mount() { hdiutil detach "${mount_dir}" >/dev/null 2>&1 || true; rmdir "${mount_dir}" 2>/dev/null || true; }
+          trap cleanup_mount EXIT
+          hdiutil attach "${dmg_path}" -readonly -nobrowse -mountpoint "${mount_dir}" >/dev/null
+          app_path="$(find "${mount_dir}" -maxdepth 2 -type d -name '*.app' -print -quit)"
+          if [[ -z "${app_path}" ]]; then echo "No app bundle in signed DMG." >&2; exit 1; fi
+          codesign --verify --deep --strict --verbose=2 "${app_path}"
+          if ! codesign -d --verbose=4 "${app_path}" 2>&1 | grep -E 'flags=.*runtime'; then
+            echo "App bundle is not signed with Hardened Runtime." >&2
+            exit 1
+          fi
+          spctl --assess --type execute --verbose=2 "${app_path}"
+
+      - name: Verify unsigned DMG
+        if: env.MACOS_NOTARIZATION_ENABLED != 'true'
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          dmg_path="composeApp/build/compose/release-dmgs/StreamBridge-Desktop-macOS-${MACOS_ARCH}-${RELEASE_VERSION}.dmg"
+          if [[ ! -f "${dmg_path}" ]]; then
+            echo "Expected DMG was not produced: ${dmg_path}" >&2
+            exit 1
+          fi
+          if codesign --display "${dmg_path}" >/dev/null 2>&1; then
+            echo "Expected unsigned DMG, but a code signature was found: ${dmg_path}" >&2
+            exit 1
+          fi
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-${{ needs.metadata.outputs.version }}-macos-${{ matrix.arch }}
+          path: composeApp/build/compose/release-dmgs/StreamBridge-Desktop-macOS-${{ matrix.arch }}-${{ needs.metadata.outputs.version }}.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove temporary signing material
+        if: always() && env.MACOS_NOTARIZATION_ENABLED == 'true'
+        run: |
+          keychain_path="${RUNNER_TEMP}/streambridge-release.keychain-db"
+          if [[ -f "${keychain_path}" ]]; then
+            security delete-keychain "${keychain_path}"
+          fi
+          rm -f "${RUNNER_TEMP}/streambridge-release.p12"
+
+  windows:
+    name: Windows x64
+    if: (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'all' || (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'windows'
+    needs: metadata
+    runs-on: windows-2022
+    environment: desktop-release
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      # Optional: a Sentry org/project owned by StreamBridge. Without all three
+      # values the source-bundle upload task is skipped instead of failing.
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+      STREAMBRIDGE_WINDOWS_SIGNING_ENABLED: ${{ vars.STREAMBRIDGE_WINDOWS_SIGNING_ENABLED || 'false' }}
+      STREAMBRIDGE_WINDOWS_CERT_SHA256: ${{ vars.STREAMBRIDGE_WINDOWS_CERT_SHA256 }}
+      STREAMBRIDGE_WINDOWS_TIMESTAMP_URL: ${{ vars.STREAMBRIDGE_WINDOWS_TIMESTAMP_URL }}
+      WEBVIEW2_VERSION: 1.0.4078.44
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v6
+
+      - name: Fetch Windows runtime
+        shell: bash
+        run: |
+          git lfs pull --include="composeApp/src/desktopMain/native/windows/runtime/**" --exclude=""
+          runtime_path="composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll"
+          if [[ ! -f "${runtime_path}" ]]; then
+            echo "The bundled Windows libmpv runtime is missing." >&2
+            exit 1
+          fi
+          runtime_size="$(wc -c < "${runtime_path}")"
+          if (( runtime_size < 1000000 )); then
+            echo "The bundled Windows libmpv runtime was not materialized from Git LFS." >&2
+            exit 1
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure desktop runtime
+        shell: bash
+        run: |
+          bash ./scripts/linux/configure-desktop-runtime.sh
+
+      - name: Install WebView2 SDK
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 `
+            -Version $env:WEBVIEW2_VERSION `
+            -OutputDirectory "$env:RUNNER_TEMP\nuget" `
+            -DirectDownload `
+            -NonInteractive `
+            -NoCache
+
+          $webView2Root = Join-Path $env:RUNNER_TEMP "nuget\Microsoft.Web.WebView2.$env:WEBVIEW2_VERSION"
+          $loaderLibrary = Join-Path $webView2Root "build\native\x64\WebView2Loader.dll.lib"
+          if (-not (Test-Path $loaderLibrary)) {
+            throw "WebView2Loader.dll.lib was not found at $loaderLibrary"
+          }
+          "WEBVIEW2_ROOT=$webView2Root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build MSI
+        shell: pwsh
+        run: |
+          & .\gradlew.bat `
+            :composeApp:packageReleaseMsi `
+            :desktopSentry:sentryUploadSourceBundleJava `
+            "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
+            "-Pcompose.desktop.packaging.checkJdkVendor=false" `
+            --no-configuration-cache `
+            --no-daemon `
+            --stacktrace 2>&1 | Tee-Object -FilePath build-msi.log
+          $gradleExitCode = $LASTEXITCODE
+          if ($gradleExitCode -ne 0) {
+            bash scripts/ci/annotate-build-failure.sh build-msi.log
+            exit $gradleExitCode
+          }
+
+      - name: Report MSI diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-msi.log || true
+
+      - name: Optionally sign final MSI
+        shell: pwsh
+        env:
+          STREAMBRIDGE_WINDOWS_PFX_BASE64: ${{ secrets.STREAMBRIDGE_WINDOWS_PFX_BASE64 }}
+          STREAMBRIDGE_WINDOWS_PFX_PASSWORD: ${{ secrets.STREAMBRIDGE_WINDOWS_PFX_PASSWORD }}
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: ./scripts/windows/sign-release-msi.ps1
+
+      - name: Verify MSI
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          $msiRelativePath = "composeApp\build\compose\release-msis\StreamBridge-Desktop-Windows-x64-$env:RELEASE_VERSION.msi"
+          if (-not (Test-Path $msiRelativePath)) {
+            throw "Expected MSI was not produced: $msiRelativePath"
+          }
+          $msiPath = (Resolve-Path $msiRelativePath).Path
+          $extractDir = Join-Path $env:RUNNER_TEMP "streambridge-msi-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $extractLog = Join-Path $env:RUNNER_TEMP "streambridge-msi-extract.log"
+          New-Item -ItemType Directory -Path $extractDir | Out-Null
+
+          $extractArguments = @(
+            "/a",
+            "`"$msiPath`"",
+            "/qn",
+            "TARGETDIR=`"$extractDir`"",
+            "/l*v",
+            "`"$extractLog`""
+          )
+          $extractProcess = Start-Process `
+            -FilePath msiexec.exe `
+            -ArgumentList $extractArguments `
+            -Wait `
+            -PassThru
+          if ($extractProcess.ExitCode -ne 0) {
+            Get-Content $extractLog -Tail 200
+            throw "MSI administrative extraction failed with exit code $($extractProcess.ExitCode)."
+          }
+
+          $appJar = Get-ChildItem $extractDir `
+            -Recurse `
+            -Filter "composeApp-desktop-*.jar" `
+            | Select-Object -First 1
+          if ($null -eq $appJar) {
+            throw "The extracted MSI does not contain the desktop application JAR."
+          }
+
+          $jarEntries = & jar tf $appJar.FullName
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not inspect the extracted desktop application JAR."
+          }
+          $requiredEntries = @(
+            "native/windows/player_bridge.dll",
+            "native/windows/libmpv-2.dll",
+            "native/windows/WebView2Loader.dll",
+            "native/windows/vcruntime140.dll",
+            "native/windows/msvcp140.dll",
+            "native/windows/runtime-files.txt",
+            "native/windows/nuvio_engine.dll"
+          )
+          foreach ($entry in $requiredEntries) {
+            if ($jarEntries -notcontains $entry) {
+              throw "The extracted MSI application is missing $entry"
+            }
+          }
+
+          $javaRuntimeJvm = Get-ChildItem $extractDir `
+            -Recurse `
+            -Filter "jvm.dll" `
+            | Where-Object { $_.FullName -match "[\\/]runtime[\\/]bin[\\/]server[\\/]jvm\.dll$" } `
+            | Select-Object -First 1
+          if ($null -eq $javaRuntimeJvm) {
+            throw "The extracted MSI does not contain the bundled Java runtime."
+          }
+
+          $manifestPath = "composeApp\build\compose\release-msis\StreamBridge-Desktop-Windows-x64-$env:RELEASE_VERSION-contents.txt"
+          $extractedFiles = Get-ChildItem $extractDir -Recurse -File | Sort-Object FullName
+          $nativeEntries = $jarEntries `
+            | Where-Object { $_ -like "native/windows/*" } `
+            | Sort-Object
+          $manifest = [Collections.Generic.List[string]]::new()
+          $manifest.Add("MSI=StreamBridge-Desktop-Windows-x64-$env:RELEASE_VERSION.msi")
+          $manifest.Add("MSI_SHA256=$((Get-FileHash $msiPath -Algorithm SHA256).Hash.ToLowerInvariant())")
+          $manifest.Add("MSI_SIGNATURE_STATUS=$((Get-AuthenticodeSignature $msiPath).Status)")
+          $manifest.Add("EXTRACTED_FILE_COUNT=$($extractedFiles.Count)")
+          $manifest.Add("APP_JAR=$([IO.Path]::GetRelativePath($extractDir, $appJar.FullName).Replace('\', '/'))")
+          $manifest.Add("JAVA_RUNTIME_JVM=$([IO.Path]::GetRelativePath($extractDir, $javaRuntimeJvm.FullName).Replace('\', '/'))")
+          $manifest.Add("")
+          $manifest.Add("NATIVE_JAR_ENTRIES")
+          foreach ($entry in $nativeEntries) {
+            $manifest.Add($entry)
+          }
+          $manifest.Add("")
+          $manifest.Add("EXTRACTED_FILES")
+          foreach ($file in $extractedFiles) {
+            $relativePath = [IO.Path]::GetRelativePath($extractDir, $file.FullName).Replace('\', '/')
+            $manifest.Add("$relativePath`t$($file.Length)")
+          }
+          $manifest | Set-Content $manifestPath -Encoding utf8
+
+          Get-Item $msiPath | Format-List Name, Length, LastWriteTime
+          $manifest | Select-Object -First (9 + $nativeEntries.Count)
+
+      - name: Upload MSI
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-${{ needs.metadata.outputs.version }}-windows-x64
+          path: |
+            composeApp/build/compose/release-msis/StreamBridge-Desktop-Windows-x64-${{ needs.metadata.outputs.version }}.msi
+            composeApp/build/compose/release-msis/StreamBridge-Desktop-Windows-x64-${{ needs.metadata.outputs.version }}-contents.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  linux_flatpak:
+    name: Linux x64 - Flatpak
+    if: (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'all' || (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'linux'
+    needs: metadata
+    runs-on: ubuntu-latest
+    environment: desktop-release
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      # Optional: a Sentry org/project owned by StreamBridge. Without all three
+      # values the source-bundle upload task is skipped instead of failing.
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+      STREAMBRIDGE_LINUX_SIGNING_ENABLED: ${{ vars.STREAMBRIDGE_LINUX_SIGNING_ENABLED || 'false' }}
+      STREAMBRIDGE_LINUX_GPG_FINGERPRINT: ${{ vars.STREAMBRIDGE_LINUX_GPG_FINGERPRINT }}
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v6
+
+      - name: Install Linux build dependencies
+        run: |
+          bash ./scripts/linux/install-desktop-build-dependencies.sh
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure desktop runtime
+        shell: bash
+        run: |
+          bash ./scripts/linux/configure-desktop-runtime.sh
+
+      - name: Build Linux app bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -o pipefail
+          ./gradlew \
+            :composeApp:createReleaseDistributable \
+            :desktopSentry:sentryUploadSourceBundleJava \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace 2>&1 | tee build-step.log
+
+          app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/StreamBridge"
+          if [[ ! -d "${app_root}" ]]; then
+            echo "Expected the Linux app bundle at ${app_root} after createReleaseDistributable." >&2
+            find composeApp/build/compose -maxdepth 6 2>/dev/null | head -n 200 >&2
+            exit 1
+          fi
+
+          executable_path="${app_root}/bin/StreamBridge"
+          if [[ ! -x "${executable_path}" ]]; then
+            executable_path="${app_root}/bin/streambridge"
+          fi
+          if [[ ! -x "${executable_path}" ]]; then
+            echo "Expected a Linux app executable under ${app_root}/bin after createReleaseDistributable." >&2
+            find "${app_root}" -maxdepth 3 2>/dev/null | head -n 200 >&2
+            exit 1
+          fi
+
+      - name: Install Flatpak toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder desktop-file-utils elfutils
+
+          sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y --system flathub org.gnome.Platform//50 org.gnome.Sdk//50
+          sudo flatpak install -y --system flathub org.freedesktop.Platform.VAAPI.Intel//25.08 || true
+          sudo flatpak install -y --system flathub org.freedesktop.Platform.VAAPI.Nvidia//25.08 || true
+
+      - name: Build Linux Flatpak bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/StreamBridge"
+          alt_app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/StreamBridge/StreamBridge"
+          if [[ -d "${alt_app_root}" ]]; then
+            app_root="${alt_app_root}"
+          fi
+
+          if [[ ! -d "${app_root}" ]]; then
+            echo "Expected the Linux app bundle at ${app_root}." >&2
+            find composeApp/build/compose -maxdepth 8 2>/dev/null | head -n 300 >&2
+            exit 1
+          fi
+
+          executable_path="${app_root}/bin/StreamBridge"
+          if [[ ! -x "${executable_path}" ]]; then
+            executable_path="${app_root}/bin/streambridge"
+          fi
+          if [[ ! -x "${executable_path}" ]]; then
+            echo "Expected a Linux app executable under ${app_root}/bin." >&2
+            find "${app_root}" -maxdepth 4 2>/dev/null | head -n 300 >&2
+            exit 1
+          fi
+
+          mkdir -p flatpak
+          cp ./scripts/linux/streambridge-launcher.sh flatpak/streambridge-launcher.sh
+          cp ./scripts/linux/linux-shortcut-definition.sh flatpak/linux-shortcut-definition.sh
+          cp ./scripts/linux/com.streambridge.desktop.metainfo.xml flatpak/com.streambridge.desktop.metainfo.xml
+          chmod +x flatpak/streambridge-launcher.sh
+          release_date="$(date -u +%F)"
+          sed -i "s|version=\"0.0.0\"|version=\"${RELEASE_VERSION}\"|" flatpak/com.streambridge.desktop.metainfo.xml
+          sed -i "s|date=\"1970-01-01\"|date=\"${release_date}\"|" flatpak/com.streambridge.desktop.metainfo.xml
+          
+          cp ./scripts/linux/streambridge-flatpak.yml flatpak/streambridge-flatpak.yml
+          sed -i "s|\${app_root}|${app_root}|g" flatpak/streambridge-flatpak.yml
+          
+          flatpak-builder --repo=flatpak-repo --force-clean flatpak-build flatpak/streambridge-flatpak.yml
+          flatpak build-bundle flatpak-repo "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.flatpak" com.streambridge.desktop
+
+      - name: Verify Flatpak
+        shell: bash
+        run: |
+          set -euo pipefail
+          flatpak_path="StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.flatpak"
+          if [[ ! -f "${flatpak_path}" ]]; then
+            echo "Expected Flatpak bundle was not produced: ${flatpak_path}" >&2
+            exit 1
+          fi
+          ls -lh "${flatpak_path}"
+
+      - name: Optionally sign Linux artifact
+        shell: bash
+        env:
+          STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64 }}
+          STREAMBRIDGE_LINUX_GPG_PASSPHRASE: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PASSPHRASE }}
+        run: bash scripts/release/sign-linux-artifact.sh "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.flatpak"
+
+      - name: Upload Flatpak
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-${{ needs.metadata.outputs.version }}-linux-flatpak
+          path: |
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.flatpak
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.flatpak.asc
+          if-no-files-found: error
+          retention-days: 14
+
+  linux_deb:
+    name: Linux x64 - DEB
+    if: (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'all' || (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'linux'
+    needs:
+      - metadata
+    runs-on: ubuntu-latest
+    environment: desktop-release
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      # Optional: a Sentry org/project owned by StreamBridge. Without all three
+      # values the source-bundle upload task is skipped instead of failing.
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+      STREAMBRIDGE_LINUX_SIGNING_ENABLED: ${{ vars.STREAMBRIDGE_LINUX_SIGNING_ENABLED || 'false' }}
+      STREAMBRIDGE_LINUX_GPG_FINGERPRINT: ${{ vars.STREAMBRIDGE_LINUX_GPG_FINGERPRINT }}
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v6
+
+      - name: Install Linux DEB build dependencies
+        run: |
+          bash ./scripts/linux/install-desktop-build-dependencies.sh fakeroot
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure desktop runtime
+        shell: bash
+        run: |
+          bash ./scripts/linux/configure-desktop-runtime.sh
+
+      - name: Build Linux DEB
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -o pipefail
+          ./gradlew \
+            :composeApp:packageReleaseDeb \
+            :desktopSentry:sentryUploadSourceBundleJava \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace 2>&1 | tee build-step.log
+
+          # Gradle succeeded, so any failure from here on is about locating the
+          # package it produced. Report what is actually on disk instead of
+          # failing with a bare exit code.
+          report_deb_tree() {
+            echo "::notice::compose build tree (deb-related):"
+            find composeApp/build/compose -maxdepth 8 \( -name '*.deb' -o -type d \) 2>/dev/null |
+              head -n 200 | while IFS= read -r entry; do
+                echo "::notice::  ${entry}"
+              done
+          }
+
+          deb_path="$(find composeApp/build/compose -maxdepth 8 -type f -name '*.deb' | sort | head -n 1)"
+          if [[ -z "${deb_path}" ]]; then
+            echo "::error::Gradle reported success but no .deb was produced anywhere under composeApp/build/compose."
+            report_deb_tree
+            exit 1
+          fi
+
+          echo "::notice::deb: ${deb_path} ($(stat -c%s "${deb_path}") bytes)"
+          cp "${deb_path}" "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.deb"
+
+      - name: Report DEB diagnostics
+        if: failure()
+        shell: bash
+        run: bash scripts/ci/annotate-build-failure.sh build-step.log || true
+
+      - name: Verify DEB
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb_path="StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.deb"
+          if [[ ! -f "${deb_path}" ]]; then
+            echo "Expected DEB package was not produced: ${deb_path}" >&2
+            exit 1
+          fi
+          bash ./scripts/linux/verify-linux-deb.sh "${deb_path}"
+          ls -lh "${deb_path}"
+
+      - name: Optionally sign Linux artifact
+        shell: bash
+        env:
+          STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64 }}
+          STREAMBRIDGE_LINUX_GPG_PASSPHRASE: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PASSPHRASE }}
+        run: bash scripts/release/sign-linux-artifact.sh "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.deb"
+
+      - name: Upload DEB
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-${{ needs.metadata.outputs.version }}-linux-deb
+          path: |
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.deb
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.deb.asc
+          if-no-files-found: error
+          retention-days: 14
+
+  linux_rpm:
+    name: Linux x64 - RPM
+    if: (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'all' || (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'linux'
+    needs:
+      - metadata
+    runs-on: ubuntu-latest
+    environment: desktop-release
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      # Optional: a Sentry org/project owned by StreamBridge. Without all three
+      # values the source-bundle upload task is skipped instead of failing.
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+      STREAMBRIDGE_LINUX_SIGNING_ENABLED: ${{ vars.STREAMBRIDGE_LINUX_SIGNING_ENABLED || 'false' }}
+      STREAMBRIDGE_LINUX_GPG_FINGERPRINT: ${{ vars.STREAMBRIDGE_LINUX_GPG_FINGERPRINT }}
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v6
+
+      - name: Install Linux RPM build dependencies
+        run: |
+          bash ./scripts/linux/install-desktop-build-dependencies.sh fakeroot rpm cpio
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure desktop runtime
+        shell: bash
+        run: |
+          bash ./scripts/linux/configure-desktop-runtime.sh
+
+      - name: Build Linux RPM
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -o pipefail
+          ./gradlew \
+            :composeApp:packageReleaseRpm \
+            :desktopSentry:sentryUploadSourceBundleJava \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace 2>&1 | tee build-step.log
+
+          rpm_dir="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/rpm"
+          if [[ ! -d "${rpm_dir}" ]]; then
+            echo "Expected RPM output directory at ${rpm_dir}." >&2
+            find composeApp/build/compose -maxdepth 8 2>/dev/null | head -n 300 >&2
+            exit 1
+          fi
+
+          mapfile -t rpms < <(find "${rpm_dir}" -maxdepth 1 -type f -name '*.rpm' | sort)
+          if [[ "${#rpms[@]}" -ne 1 ]]; then
+            echo "Expected exactly one .rpm in ${rpm_dir}, found ${#rpms[@]}." >&2
+            ls -la "${rpm_dir}" >&2 || true
+            exit 1
+          fi
+
+          cp "${rpms[0]}" "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.rpm"
+
+      - name: Verify RPM
+        shell: bash
+        run: |
+          set -euo pipefail
+          rpm_path="StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.rpm"
+          if [[ ! -f "${rpm_path}" ]]; then
+            echo "Expected RPM package was not produced: ${rpm_path}" >&2
+            exit 1
+          fi
+          bash ./scripts/linux/verify-linux-rpm.sh "${rpm_path}"
+          ls -lh "${rpm_path}"
+
+      - name: Optionally sign Linux artifact
+        shell: bash
+        env:
+          STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64 }}
+          STREAMBRIDGE_LINUX_GPG_PASSPHRASE: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PASSPHRASE }}
+        run: bash scripts/release/sign-linux-artifact.sh "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.rpm"
+
+      - name: Upload RPM
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-${{ needs.metadata.outputs.version }}-linux-rpm
+          path: |
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.rpm
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.rpm.asc
+          if-no-files-found: error
+          retention-days: 14
+
+  linux_appimage:
+    name: Linux x64 - AppImage
+    if: (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'all' || (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'linux'
+    needs:
+      - metadata
+    runs-on: ubuntu-latest
+    environment: desktop-release
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.STREAMBRIDGE_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      # Optional: a Sentry org/project owned by StreamBridge. Without all three
+      # values the source-bundle upload task is skipped instead of failing.
+      SENTRY_ORG: ${{ vars.STREAMBRIDGE_SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.STREAMBRIDGE_SENTRY_PROJECT }}
+      STREAMBRIDGE_LINUX_SIGNING_ENABLED: ${{ vars.STREAMBRIDGE_LINUX_SIGNING_ENABLED || 'false' }}
+      STREAMBRIDGE_LINUX_GPG_FINGERPRINT: ${{ vars.STREAMBRIDGE_LINUX_GPG_FINGERPRINT }}
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+      APPIMAGE_TOOL_VERSION: 1.9.1
+      APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v6
+
+      - name: Install Linux AppImage build dependencies
+        run: |
+          bash ./scripts/linux/install-desktop-build-dependencies.sh zsync
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure desktop runtime
+        shell: bash
+        run: |
+          bash ./scripts/linux/configure-desktop-runtime.sh
+
+      - name: Build Linux AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          appimagetool_path="${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "${appimagetool_path}" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGE_TOOL_VERSION}/appimagetool-x86_64.AppImage"
+            
+          actual_sha256="$(sha256sum "${appimagetool_path}" | awk '{print $1}')"
+          if [[ "${actual_sha256}" != "${APPIMAGETOOL_SHA256}" ]]; then
+            echo "appimagetool checksum mismatch." >&2
+            echo "Expected: ${APPIMAGETOOL_SHA256}" >&2
+            echo "Actual:   ${actual_sha256}" >&2
+            exit 1
+          fi
+
+          chmod +x "${appimagetool_path}"
+
+          repo_owner="${GITHUB_REPOSITORY%%/*}"
+          repo_name="${GITHUB_REPOSITORY#*/}"
+          update_information="gh-releases-zsync|${repo_owner}|${repo_name}|latest|StreamBridge-Desktop-Linux-x86_64-*.AppImage.zsync"
+
+          export APPIMAGETOOL="${appimagetool_path}"
+          export APPIMAGE_WEBSITE_URL="https://github.com/sascio/StreamBridgeDesktop"
+
+          if [[ "${{ (inputs.mode || 'build-only') }}" == "publish" ]]; then
+            export UPDATE_INFORMATION="${update_information}"
+            export APPIMAGE_UPDATE_INFORMATION="${update_information}"
+          fi
+
+          set -o pipefail
+          ./gradlew \
+            :composeApp:packageReleaseAppImage \
+            :desktopSentry:sentryUploadSourceBundleJava \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace 2>&1 | tee build-step.log
+
+          appimage_dir="${GITHUB_WORKSPACE}/composeApp/build/compose/release-appimages"
+          if [[ ! -d "${appimage_dir}" ]]; then
+            echo "Expected published AppImage directory at ${appimage_dir}." >&2
+            find composeApp/build/compose -maxdepth 8 2>/dev/null | head -n 300 >&2
+            exit 1
+          fi
+
+          appimage_path="${appimage_dir}/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+          if [[ ! -f "${appimage_path}" ]]; then
+            echo "Expected AppImage artifact was not produced: ${appimage_path}" >&2
+            find "${appimage_dir}" -maxdepth 4 -type f | sort >&2 || true
+            exit 1
+          fi
+
+          cp "${appimage_path}" "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+          chmod +x "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+
+          zsyncmake "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+
+      - name: Verify AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          appimage_path="StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+          zsync_path="StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage.zsync"
+          if [[ ! -f "${appimage_path}" ]]; then
+            echo "Expected AppImage package was not produced: ${appimage_path}" >&2
+            exit 1
+          fi
+          if [[ ! -x "${appimage_path}" ]]; then
+            echo "Expected AppImage to be executable: ${appimage_path}" >&2
+            exit 1
+          fi
+          if [[ "${{ (inputs.mode || 'build-only') }}" == "publish" ]]; then
+            if [[ ! -f "${zsync_path}" ]]; then
+              echo "Expected AppImage zsync metadata was not produced in publish mode: ${zsync_path}" >&2
+              exit 1
+            fi
+            update_info="$("./${appimage_path}" --appimage-updateinformation 2>/dev/null || true)"
+            if [[ -z "${update_info}" ]]; then
+              echo "AppImage update information is missing in publish mode." >&2
+              exit 1
+            fi
+            printf 'AppImage update information: %s\n' "${update_info}"
+          fi
+          
+          ls -lh "${appimage_path}"
+          if [[ -f "${zsync_path}" ]]; then
+            ls -lh "${zsync_path}"
+          fi
+
+      - name: Optionally sign Linux artifact
+        shell: bash
+        env:
+          STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PRIVATE_KEY_BASE64 }}
+          STREAMBRIDGE_LINUX_GPG_PASSPHRASE: ${{ secrets.STREAMBRIDGE_LINUX_GPG_PASSPHRASE }}
+        run: bash scripts/release/sign-linux-artifact.sh "StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: streambridge-desktop-${{ needs.metadata.outputs.version }}-linux-appimage
+          path: |
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.AppImage
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.AppImage.zsync
+            StreamBridge-Desktop-Linux-x86_64-${{ needs.metadata.outputs.version }}.AppImage.asc
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Create ${{ inputs.mode }} release
+    if: (inputs.mode || 'build-only') != 'build-only' && (inputs.mode || 'build-only') != 'dry-run' && (inputs.target || 'all') == 'all'
+    needs:
+      - metadata
+      - macos
+      - windows
+      - linux_flatpak
+      - linux_deb
+      - linux_rpm
+      - linux_appimage
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_MODE: ${{ (inputs.mode || 'build-only') }}
+      RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.metadata.outputs.release_commit }}
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: streambridge-desktop-${{ needs.metadata.outputs.version }}-*
+          path: release
+          merge-multiple: true
+
+      - name: Create checksums
+        run: |
+          release_assets=(
+            "release/StreamBridge-Desktop-macOS-arm64-${RELEASE_VERSION}.dmg"
+            "release/StreamBridge-Desktop-macOS-x86_64-${RELEASE_VERSION}.dmg"
+            "release/StreamBridge-Desktop-Windows-x64-${RELEASE_VERSION}.msi"
+            "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.flatpak"
+            "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.deb"
+            "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.rpm"
+            "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+            "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage.zsync"
+          )
+          if [[ ! -s release/release-notes.md ]]; then
+            echo "Release notes are missing." >&2
+            exit 1
+          fi
+
+          : > release/SHA256SUMS.txt
+          for asset in "${release_assets[@]}"; do
+            if [[ ! -f "${asset}" ]]; then
+              echo "Release asset is missing: ${asset}" >&2
+              exit 1
+            fi
+            checksum="$(sha256sum "${asset}" | awk '{print $1}')"
+            printf '%s  %s\n' "${checksum}" "$(basename "${asset}")" >> release/SHA256SUMS.txt
+          done
+
+          shopt -s nullglob
+          for signature in release/*.asc; do
+            checksum="$(sha256sum "${signature}" | awk '{print $1}')"
+            printf '%s  %s\n' "${checksum}" "$(basename "${signature}")" >> release/SHA256SUMS.txt
+          done
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          cat release/SHA256SUMS.txt >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Create GitHub release
+        run: |
+          release_assets=(
+            "release/StreamBridge-Desktop-macOS-arm64-${RELEASE_VERSION}.dmg"
+            "release/StreamBridge-Desktop-macOS-x86_64-${RELEASE_VERSION}.dmg"
+            "release/StreamBridge-Desktop-Windows-x64-${RELEASE_VERSION}.msi"
+            "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.flatpak"
+            "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.deb"
+            "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.rpm"
+            "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+            "release/StreamBridge-Desktop-Linux-x86_64-${RELEASE_VERSION}.AppImage.zsync"
+            "release/SHA256SUMS.txt"
+          )
+          shopt -s nullglob
+          detached_signatures=(release/*.asc)
+          release_assets+=("${detached_signatures[@]}")
+          release_args=(
+            "${RELEASE_TAG}"
+            --target "${RELEASE_COMMIT}"
+            --title "${RELEASE_VERSION}"
+            --notes-file release/release-notes.md
+          )
+          if [[ "${RELEASE_MODE}" == "draft" ]]; then
+            release_args+=(--draft)
+          fi
+          # A version with a SemVer suffix (including 0.x alpha) is not stable.
+          if [[ "${RELEASE_VERSION}" == *-* ]]; then
+            release_args+=(--prerelease)
+          fi
+          gh release create --repo "${GITHUB_REPOSITORY}" "${release_args[@]}" "${release_assets[@]}"

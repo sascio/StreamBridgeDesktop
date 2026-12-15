@@ -1,0 +1,50 @@
+*.iml
+.kotlin
+.gradle
+**/build/
+!composeApp/src/**/kotlin/com/nuvio/app/core/build/
+!composeApp/src/**/kotlin/com/nuvio/app/core/build/**
+xcuserdata
+!src/**/build/
+local.properties
+.idea
+.DS_Store
+captures
+.externalNativeBuild
+.cxx
+*.xcodeproj/*
+!*.xcodeproj/project.pbxproj
+!*.xcodeproj/xcshareddata/
+!*.xcodeproj/project.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+**/xcshareddata/WorkspaceSettings.xcsettings
+node_modules/
+logs/
+analysis/
+Docs
+SUPPORTER_COSMETICS.md
+supabase/migrations/
+keystore/
+scripts/build-distribution.sh
+asset
+scripts/scrape_android_compose_animation_docs.py
+tools
+AGENTS.md
+
+PERFORMANCE_FINDINGS.md
+scripts/*
+!scripts/sign-ios-device-app.py
+iosApp/Configuration/DeviceSigning.local.json
+
+# Local MPVKit iOS build environment (sparse APFS image, see MPVKit docs)
+.mpvkit-build.sparseimage
+
+# Upstream Git LFS payloads are re-staged by scripts/sync-upstream.sh, which
+# fetches them into vendor-artifacts/ instead of committing ~100 MB of binaries.
+vendor-artifacts/
+
+# StreamBridge: the delivery repo imports the upstream tree from a tarball, so
+# the upstream-wide `scripts/*` rule would otherwise drop the release tooling
+# and the rebrand automation. Re-include the directories this fork maintains.
+!scripts/*
+!scripts/**

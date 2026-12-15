@@ -1,0 +1,231 @@
+name: Recover Native Runtime Payloads
+
+# The desktop runtime payloads under
+#   composeApp/src/desktopMain/native/{windows,macos}/runtime
+# are Git LFS pointers in this repository, but the objects they name were never
+# uploaded here, so every Windows and macOS packaging job stops before it can
+# build. They do exist in the upstream repository this port came from.
+#
+# This workflow fetches the objects from upstream, verifies each one against the
+# sha256 recorded in the pointer file, and pushes the verified objects into this
+# repository's LFS store. It refuses to continue if any object is missing or
+# does not hash to the expected value, so a bad payload can never be committed.
+
+on:
+  # Manual only: re-run this to repair the runtime payloads on a fresh clone or a
+  # new machine. It is idempotent and verifies every object it touches.
+  workflow_dispatch:
+    inputs:
+      upstream_repository:
+        description: Repository that holds the LFS objects
+        required: true
+        default: NuvioMedia/NuvioDesktop
+      upstream_ref:
+        description: Commit or branch in that repository
+        required: true
+        default: 1ece6d7ae5dbda29d0ab05952375692a56d81078
+      push:
+        description: Upload the verified objects to this repository
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  recover:
+    name: Fetch, verify, push LFS objects
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          lfs: false
+
+      - name: Install Git LFS
+        run: |
+          git lfs install --skip-repo
+          git lfs version
+
+      - name: Collect the expected objects from the pointer files
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, json, re
+          roots = [
+              "composeApp/src/desktopMain/native/windows/runtime",
+              "composeApp/src/desktopMain/native/macos/runtime",
+          ]
+          objects = []
+          for root in roots:
+              for path in sorted(pathlib.Path(root).rglob("*")):
+                  if not path.is_file():
+                      continue
+                  text = path.read_text(errors="replace")
+                  if not text.startswith("version https://git-lfs.github.com/spec/v1"):
+                      continue
+                  oid = re.search(r"^oid sha256:([0-9a-f]{64})$", text, re.M)
+                  size = re.search(r"^size (\d+)$", text, re.M)
+                  if not (oid and size):
+                      raise SystemExit(f"{path}: unreadable LFS pointer")
+                  objects.append({
+                      "path": str(path),
+                      "oid": oid.group(1),
+                      "size": int(size.group(1)),
+                  })
+          pathlib.Path("lfs-objects.json").write_text(json.dumps(objects, indent=2))
+          total = sum(o["size"] for o in objects)
+          print(f"collected {len(objects)} pointers, {total} bytes expected")
+          by_dir = {}
+          for o in objects:
+              by_dir[o["path"].split("/runtime/")[0]] = by_dir.get(o["path"].split("/runtime/")[0], 0) + 1
+          for k, v in by_dir.items():
+              print(f"  {k}: {v} files")
+          PY
+          echo "### Expected payload" >> "$GITHUB_STEP_SUMMARY"
+          python3 -c "import json; objs = json.load(open('lfs-objects.json')); print('- %d LFS objects, %d bytes' % (len(objs), sum(o['size'] for o in objs)))" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fetch every object from upstream by OID
+        env:
+          UPSTREAM_REPOSITORY: ${{ inputs.upstream_repository || 'NuvioMedia/NuvioDesktop' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, sys, urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+
+          repo = os.environ["UPSTREAM_REPOSITORY"]
+          objects = json.load(open("lfs-objects.json"))
+          out = pathlib.Path("recovered"); out.mkdir(exist_ok=True)
+          batch_url = f"https://github.com/{repo}.git/info/lfs/objects/batch"
+          base_headers = {"Accept": "application/vnd.git-lfs+json",
+                          "Content-Type": "application/vnd.git-lfs+json"}
+
+          def batch(chunk):
+              body = json.dumps({"operation": "download", "transfers": ["basic"],
+                                 "objects": [{"oid": o["oid"], "size": o["size"]} for o in chunk]}).encode()
+              req = urllib.request.Request(batch_url, data=body, headers=base_headers)
+              with urllib.request.urlopen(req, timeout=120) as response:
+                  return json.load(response).get("objects", [])
+
+          def download(entry):
+              oid = entry["oid"]
+              target = out / oid
+              if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == oid:
+                  return "cached", oid
+              action = (entry.get("actions") or {}).get("download")
+              if not action:
+                  return "unavailable", oid
+              req = urllib.request.Request(action["href"], headers=action.get("header") or {})
+              with urllib.request.urlopen(req, timeout=300) as response:
+                  data = response.read()
+              if len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != oid:
+                  return "corrupt", oid
+              target.write_bytes(data)
+              return "downloaded", oid
+
+          chunks = [objects[i:i + 50] for i in range(0, len(objects), 50)]
+          entries = []
+          for chunk in chunks:
+              entries.extend(batch(chunk))
+
+          print(f"batch returned {len(entries)} entries for {len(objects)} objects")
+          results = []
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              for status, oid in pool.map(download, entries):
+                  results.append((status, oid))
+                  if status != "downloaded":
+                      print(f"  {status}: {oid[:16]}")
+
+          counts = {}
+          for status, _ in results:
+              counts[status] = counts.get(status, 0) + 1
+          print("summary:", counts)
+          total = sum(p.stat().st_size for p in out.iterdir())
+          print(f"payload on disk: {total} bytes")
+          for status in ("unavailable", "corrupt"):
+              for s, oid in results:
+                  if s == status:
+                      print(f"::warning title=lfs-{status}::{oid}")
+          if counts.get("unavailable") or counts.get("corrupt"):
+              raise SystemExit(1)
+          PY
+
+      - name: Push the verified objects to this repository
+        if: inputs.push
+        run: |
+          set -euo pipefail
+          # Copy the verified objects into this repository's LFS store, keyed by
+          # oid exactly as the pointer files expect, then push them.
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          objects = json.load(open("lfs-objects.json"))
+          store = pathlib.Path(".git/lfs/objects")
+          for o in objects:
+              src = pathlib.Path("recovered") / o["oid"]
+              dst = store / o["oid"][0:2] / o["oid"][2:4] / o["oid"]
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              if not dst.exists():
+                  shutil.copyfile(src, dst)
+          print("staged", len(objects), "objects in .git/lfs/objects")
+          PY
+          git lfs push --object-id origin $(python3 -c "import json; print(' '.join(o['oid'] for o in json.load(open('lfs-objects.json'))))") 2>&1 | tail -20
+
+      - name: Confirm the objects are served by this repository
+        if: inputs.push
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys, urllib.request
+
+          objects = json.load(open("lfs-objects.json"))
+          repo = os.environ["GITHUB_REPOSITORY"]
+          url = f"https://github.com/{repo}.git/info/lfs/objects/batch"
+
+          def batch(chunk):
+              body = json.dumps({
+                  "operation": "download",
+                  "transfers": ["basic"],
+                  "objects": [{"oid": o["oid"], "size": o["size"]} for o in chunk],
+              }).encode()
+              req = urllib.request.Request(url, data=body, headers={
+                  "Accept": "application/vnd.git-lfs+json",
+                  "Content-Type": "application/vnd.git-lfs+json",
+              })
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return json.load(r).get("objects", [])
+
+          entries = []
+          for i in range(0, len(objects), 50):
+              entries.extend(batch(objects[i:i + 50]))
+
+          by_oid = {e.get("oid"): e for e in entries}
+          failed = []
+          for o in objects:
+              entry = by_oid.get(o["oid"])
+              if entry is None:
+                  failed.append((o["oid"], "not returned by the batch endpoint"))
+              elif "error" in entry:
+                  failed.append((o["oid"], entry["error"]))
+              elif not (entry.get("actions") or {}).get("download"):
+                  failed.append((o["oid"], "no download action"))
+
+          print(f"{len(objects) - len(failed)}/{len(objects)} objects are downloadable from this repository")
+          for oid, why in failed[:10]:
+              print(f"  still missing: {oid[:16]} ({why})")
+              print(f"::warning title=lfs-not-served::{oid} {why}")
+          if failed:
+              sys.exit(1)
+          PY
+
+      - name: Summarise
+        if: always()
+        run: |
+          {
+            echo "### LFS recovery"
+            echo '```'
+            python3 -c "import pathlib; out = pathlib.Path('recovered'); files = list(out.iterdir()) if out.is_dir() else []; print('verified objects on disk: %d, %d bytes' % (len(files), sum(f.stat().st_size for f in files)))"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

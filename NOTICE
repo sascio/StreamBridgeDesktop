@@ -1,0 +1,57 @@
+# NOTICE
+
+StreamBridge Desktop
+"Your Media, Your Way" — Made with ❤️ by Saif
+
+StreamBridge Desktop is a rebranded distribution of **Nuvio Desktop**, an
+open-source media application. All application code, architecture, UI, and
+features originate in the upstream project; this repository changes only the
+product identity.
+
+## Upstream project
+
+| Field | Value |
+| --- | --- |
+| Project | Nuvio Desktop |
+| Repository | https://github.com/NuvioMedia/NuvioDesktop |
+| Baseline commit | `1ece6d7a` (branch `Dev`, release `0.1.39-alpha`) |
+| License | GNU General Public License v3.0 |
+| Copyright | Copyright (C) Nuvio Desktop contributors and Nuvio Media |
+
+Upstream copyright notices, license headers, and attribution screens are kept
+intact. The in-app attributions page carries an explicit "Nuvio Desktop
+(upstream)" credit next to the StreamBridge rows; do not remove it.
+
+## License
+
+This project is licensed under the GNU General Public License v3.0. See
+[`LICENSE`](./LICENSE) for the full text. Because StreamBridge Desktop is a
+derivative work of Nuvio Desktop, it is distributed under the same terms, and
+the complete corresponding source is this repository.
+
+## Third-party components
+
+Bundled or linked third-party components keep their own licenses and notices,
+which are listed in the in-app licenses screen and in the upstream `NOTICE`
+material shipped with the source:
+
+- mpv / libmpv (GPL-2.0-or-later) and its decoding dependencies
+- FFmpeg (LGPL/GPL depending on build configuration)
+- libass (ISC)
+- Kotlin, Kotlin Multiplatform and Compose Multiplatform (Apache-2.0)
+- AndroidX Media3 / ExoPlayer (Apache-2.0)
+- OkHttp, Ktor, kotlinx.*, Ksoup, Coil, JNA (Apache-2.0)
+- Sentry SDK (MIT)
+- QuickJS (MIT)
+- Manrope and Inter typefaces (SIL Open Font License 1.1)
+
+## Trademarks and branding
+
+The StreamBridge name, wordmark, and application icons are StreamBridge
+branding assets located in [`branding/`](./branding) and are not part of the
+upstream project. Upstream product names, logos, and marks remain the property
+of their respective owners and are referenced only for attribution. The
+StreamBridge application does not present upstream branding as its own, except
+where attribution is legally required.
+
+StreamBridge Desktop is not affiliated with or endorsed by Nuvio Media.
